@@ -13,23 +13,98 @@ function MiniRuntime() {
   const BASE_SPEED = 2.6, BASE_JUMP = 9.2, BASE_GRAVITY = 0.55;
   const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 
+  /* ---------- UI: nút điều khiển (hình dạng, kích thước, ảnh, phím) ---------- */
+  const UI_SHAPES = ['circle', 'rect', 'round'];
+  const UI_MAIN = ['left', 'right', 'jump', 'down', 'fire'];
+  const UI_MAIN_DEF = {
+    left:  { key: 'ArrowLeft',  glyph: '◀', color: '#7c5cff' },
+    right: { key: 'ArrowRight', glyph: '▶', color: '#7c5cff' },
+    jump:  { key: ' ',          glyph: '▲', color: '#3ddc84' },
+    down:  { key: 'ArrowDown',  glyph: '▼', color: '#7c5cff' },
+    fire:  { key: 'Fire',       glyph: 'F', color: '#ff7b5a' }
+  };
+  const SCR_ACTIONS = ['start', 'restart', 'menu'];
+  function normMedia(m) {   // ảnh tĩnh (1 frame) hoặc animation (nhiều frame + FPS)
+    if (!m || !Array.isArray(m.frames)) return null;
+    const fr = m.frames.filter(f => f && typeof f.url === 'string' && f.url).map(f => ({ url: f.url, img: f.img || null }));
+    return fr.length ? { frames: fr, fps: Math.max(0.1, Math.min(60, +m.fps || 8)), loop: m.loop !== false } : null;
+  }
+  function defaultScreens() { return { menu: { enabled: false, bg: null, objects: [] }, over: { enabled: false, delay: 1, bg: null, objects: [] } }; }
+  function normScreens(S) {
+    S = (S && typeof S === 'object') ? S : {};
+    const num = (v, d) => isFinite(+v) && v !== null && v !== '' ? +v : d, out = {};
+    for (const k of ['menu', 'over']) {
+      const o = S[k] || {};
+      out[k] = { enabled: !!o.enabled, bg: normMedia(o.bg), objects: (Array.isArray(o.objects) ? o.objects : []).map((b, i) => {
+        const isBtn = !!b && b.type === 'button';
+        const r = { id: String((b && b.id) || ('o' + i)), type: isBtn ? 'button' : 'image', x: num(b && b.x, VW / 2), y: num(b && b.y, VH / 2),
+          w: b && b.w > 0 ? +b.w : (isBtn ? 150 : 100), h: b && b.h > 0 ? +b.h : (isBtn ? 46 : 100) };
+        if (isBtn) Object.assign(r, { shape: UI_SHAPES.indexOf(b.shape) >= 0 ? b.shape : 'round', label: b.label != null ? String(b.label) : 'Nút',
+          action: SCR_ACTIONS.indexOf(b.action) >= 0 ? b.action : 'start', size: Math.max(6, Math.min(120, +b.size || 18)),
+          color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#ffffff', fontId: b.fontId ? String(b.fontId) : '',
+          imgs: { up: normMedia(b.imgs && b.imgs.up), down: normMedia(b.imgs && b.imgs.down) } });
+        else r.media = normMedia(b && b.media);
+        return r;
+      }) };
+      if (k === 'over') out[k].delay = Math.max(0, Math.min(30, o.delay != null && isFinite(+o.delay) ? +o.delay : 1));
+    }
+    return out;
+  }
+  function screenFrames(ui) {   // mọi frame ảnh của các màn hình (để nạp / tách file)
+    const out = [], S = ui && ui.screens; if (!S) return out;
+    for (const k of ['menu', 'over']) {
+      const sc = S[k]; if (!sc) continue;
+      if (sc.bg) out.push(...sc.bg.frames);
+      for (const o of sc.objects || []) {
+        if (o.media) out.push(...o.media.frames);
+        if (o.imgs) { if (o.imgs.up) out.push(...o.imgs.up.frames); if (o.imgs.down) out.push(...o.imgs.down.frames); }
+      }
+    }
+    return out;
+  }
   function defaultUI() {
+    const B = (x, y, d, key, show) => ({ x, y, w: d, h: d, shape: 'circle', key, show: show !== false, imgs: { up: null, down: null } });
     return {
       mode: 'arrows',
       layout: {
-        left:  { x: 42,        y: VH - 46, r: 26 },
-        right: { x: 106,       y: VH - 46, r: 26 },
-        fire:  { x: VW - 104,  y: VH - 46, r: 24 },
-        jump:  { x: VW - 46,   y: VH - 46, r: 28 },
+        left:  B(42, VH - 46, 52, 'ArrowLeft'),
+        right: B(106, VH - 46, 52, 'ArrowRight'),
+        down:  B(170, VH - 46, 48, 'ArrowDown', false),
+        fire:  B(VW - 104, VH - 46, 48, 'Fire'),
+        jump:  B(VW - 46, VH - 46, 56, ' '),
         joyBase: { x: 90, y: VH - 80, r: 56 },
         joyKnob: { x: 90, y: VH - 80, r: 24 }
       },
       buttons: [],
-      mainMenu: {
-        enabled: false, title: 'MNHR Game', subtitle: 'Nhấn để chơi',
-        bg: '#0e1116', titleColor: '#ffb86b', subColor: '#a8b6cc'
-      }
+      screens: defaultScreens()
     };
+  }
+  /* Chuẩn hoá UI (dự án cũ: nút chính {x,y,r} → w,h; bỏ Main Menu; thêm nút ↓) */
+  function normalizeUI(ui) {
+    const D = defaultUI();
+    ui = (ui && typeof ui === 'object') ? ui : {};
+    ui.mode = ui.mode === 'joystick' ? 'joystick' : 'arrows';
+    const L = ui.layout = (ui.layout && typeof ui.layout === 'object') ? ui.layout : {};
+    const num = (v, d) => isFinite(+v) && v !== null && v !== '' ? +v : d;
+    const imgs = (m) => {
+      const one = (e) => (e && typeof e.url === 'string' && e.url) ? { url: e.url, img: e.img || null } : null;
+      return { up: one(m && m.up), down: one(m && m.down) };
+    };
+    for (const k of ['joyBase', 'joyKnob']) L[k] = Object.assign({}, D.layout[k], L[k]);
+    for (const k of UI_MAIN) {
+      const o = L[k] || {}, d = D.layout[k];
+      const w = o.w > 0 ? +o.w : (o.r > 0 ? o.r * 2 : d.w), h = o.h > 0 ? +o.h : (o.r > 0 ? o.r * 2 : d.h);
+      L[k] = { x: num(o.x, d.x), y: num(o.y, d.y), w, h, shape: UI_SHAPES.indexOf(o.shape) >= 0 ? o.shape : 'circle',
+        key: (typeof o.key === 'string' && o.key) ? o.key : d.key, show: o.show == null ? d.show : !!o.show, imgs: imgs(o.imgs) };
+    }
+    ui.buttons = (Array.isArray(ui.buttons) ? ui.buttons : []).map((b, i) => ({
+      id: String((b && b.id) || ('b' + i)), label: b && b.label != null ? String(b.label) : 'Nút',
+      key: (b && typeof b.key === 'string' && b.key) ? b.key : 'Fire',
+      x: num(b && b.x, VW / 2), y: num(b && b.y, 60), w: b && b.w > 0 ? +b.w : 70, h: b && b.h > 0 ? +b.h : 40,
+      shape: (b && UI_SHAPES.indexOf(b.shape) >= 0) ? b.shape : 'round', show: !b || b.show !== false, imgs: imgs(b && b.imgs) }));
+    ui.screens = normScreens(ui.screens);
+    delete ui.mainMenu;   // Main Menu cũ đã bỏ (màn hình chờ mới nằm trong ui.screens)
+    return ui;
   }
 
   /* ---------- HITBOXES ---------- */
@@ -469,6 +544,8 @@ function MiniRuntime() {
   }
   function sendSignal(state, from, name, to) {
     if (!name) return;
+    const ca = state.camAnim;
+    if (ca && ca.enabled && ca.trigger && ca.trigger.type === 'signal' && ca.trigger.name === name && (!to || to === 'all' || to === 'group:all')) startCam(state);
     for (const o of state.items) {
       if (o.kind === 'block' && o.techAnim && o.techAnim.enabled && o.techAnim.trigger && o.techAnim.trigger.type === 'signal' && o.techAnim.trigger.name === name) {
         if (!to || to === 'all' || to === 'group:all' || to === o.id) startTech(state, o);
@@ -525,6 +602,7 @@ function MiniRuntime() {
     const p = r.params || {};
     if (r.action === 'shake') return Math.max(0, +p.dur || 0.5);
     if (r.action === 'sound') return Math.max(0, +p.duration || 0.2);
+    if (r.action === 'setProps') return Math.max(0, +p.dur || 0);
     if (r.action === 'customAnim' && it && it.animations) {
       const an = it.animations['custom:' + (p.name || '')];
       return an && an.frames && an.frames.length ? an.frames.length / Math.max(1, an.fps || 8) : 0;
@@ -615,8 +693,109 @@ function MiniRuntime() {
       hs: ta.hitScale !== false, hr: ta.hitRot !== false
     };
   }
+  /* ---------- ĐỔI THUỘC TÍNH NV/KHỐI KHÁC (hành động của Animation Kỹ Thuật) ---------- */
+  const AI_PROPS = [['chaseSpeed', 'Tốc độ đuổi (x)'], ['reaction', 'Độ trễ phản ứng (s)'], ['attackRange', 'Tầm tấn công'], ['attackCd', 'Hồi chiêu thêm (s)'],
+    ['aggression', 'Độ hung hăng (%)'], ['keepDist', 'Giữ khoảng cách'], ['fleeHp', 'Bỏ chạy khi HP dưới (%)'], ['loseTime', 'Thời gian mất dấu (s)'],
+    ['alertRadius', 'Bán kính báo động'], ['patrolWait', 'Chờ ở cuối đường (s)'], ['jumpChance', 'Nhảy qua vật cản (%)']];
+  const PROP_POS = ['Vị trí & kích thước', [['x', 'X', 'num'], ['y', 'Y', 'num'], ['w', 'Rộng (W)', 'num', 4], ['h', 'Cao (H)', 'num', 4]]];
+  const PROP_DEFS = {
+    sprite: [
+      PROP_POS,
+      ['Chuyển động & Camera', [['control', 'Kiểu điều khiển', 'sel', [['player', 'Người chơi'], ['bot', 'Bot / NPC'], ['none', 'Đứng yên']]],
+        ['noPush', 'Không thể bị đẩy', 'bool'], ['camera', 'Camera theo', 'bool']]],
+      ['Bot AI', [['botRange', 'Tầm phát hiện', 'num', 20], ['botPatrol', 'Phạm vi tuần', 'num', 10]]
+        .concat(AI_PROPS.map(a => ['ai.' + a[0], a[1], 'num'])).concat([['ai.turnOnWall', 'Quay đầu khi gặp tường', 'bool'], ['ai.edgeSafe', 'Tránh rơi mép', 'bool']])],
+      ['Bắn đạn', [['shoot.enabled', 'Bật bắn đạn', 'bool'],
+        ['shoot.dir', 'Hướng bắn', 'sel', [['forward', 'Theo nhân vật'], ['up', 'Lên trên'], ['down', 'Xuống dưới'], ['diagUp', 'Chéo lên'], ['diagDown', 'Chéo xuống']]],
+        ['shoot.offsetX', 'Lệch X', 'num'], ['shoot.offsetY', 'Lệch Y', 'num'], ['shoot.delay', 'Độ trễ (s)', 'num', 0], ['shoot.cooldown', 'Hồi chiêu (s)', 'num', 0.02],
+        ['shoot.speed', 'Tốc độ đạn', 'num', 0.5], ['shoot.damage', 'Sát thương', 'num', 0], ['shoot.bulletW', 'Đạn rộng', 'num', 2], ['shoot.bulletH', 'Đạn cao', 'num', 2],
+        ['shoot.useGravity', 'Trọng lực đạn', 'bool'], ['shoot.bulletGravity', 'Hệ số trọng lực đạn', 'num', 0]]],
+      ['Vật lý', [['speed', 'Tốc độ', 'num', 0], ['jumpPower', 'Độ cao nhảy', 'num', 0], ['gravity', 'Trọng lực', 'num', 0]]],
+      ['Máu & Hiển thị', [['maxHp', 'HP tối đa', 'num', 1], ['hp', 'HP hiện tại', 'num', 0], ['hpMode', 'Kiểu HP', 'sel', [['default', 'Mặc định'], ['bar', 'Thanh HP trên đầu'], ['fixed', 'Thanh HP cố định tại 1 điểm']]],
+        ['iframe', 'Bất tử (s)', 'num', 0]]]
+    ],
+    block: [
+      PROP_POS,
+      ['Thuộc tính', [['solid', 'Rắn (đất/tường)', 'bool'], ['hazard', 'Gây sát thương', 'bool'], ['hazardDmg', 'Sát thương khối gây ra', 'num', 0], ['visible', 'Hiển thị', 'bool']]]
+    ]
+  };
+  function propDef(kind, key) {
+    const gs = PROP_DEFS[kind] || [];
+    for (const g of gs) for (const d of g[1]) if (d[0] === key) return d;
+    return null;
+  }
+  function getProp(it, key) {
+    if (key === 'visible') return !it._hidden;
+    const i = key.indexOf('.');
+    if (i > 0) {
+      const g = key.slice(0, i), k = key.slice(i + 1);
+      if (g === 'ai') return aiOf(it)[k];
+      const v = it[g] && it[g][k]; if (v != null) return v; const d = propDef(it.kind, key); return d && d[2] === 'bool' ? false : 0;
+    }
+    return it[key];
+  }
+  function setProp(state, it, key, v) {
+    if (key === 'visible') { it._hidden = !v; return; }
+    const d = propDef(it.kind, key);
+    if (d && d[2] === 'num') { if (!isFinite(v)) return; if (d[3] != null) v = Math.max(d[3], v); }
+    const i = key.indexOf('.');
+    if (i > 0) {
+      const g = key.slice(0, i), k = key.slice(i + 1);
+      if (!it[g] || typeof it[g] !== 'object') it[g] = {};
+      if (g === 'ai' && typeof v === 'number') v = clampAI(k, v);
+      it[g][k] = v; return;
+    }
+    switch (key) {
+      case 'w': case 'h':
+        it[key] = v;
+        if (it.kind === 'sprite' && it.hb && !(it.hitboxes && it.hitboxes.length)) { if (key === 'w') it.hb.hw = v / 2; else it.hb.hh = v / 2; }
+        break;
+      case 'maxHp': it.maxHp = v; it.hp = Math.min(it.hp, it.maxHp); break;
+      case 'hp':
+        it.hp = clamp(v, 0, it.maxHp);
+        if (it.hp <= 0 && !it._dead) { it._dead = true; fireEvent(state, it, 'onDeath'); }
+        break;
+      case 'camera':
+        it.camera = !!v;
+        if (v) for (const o of state.items) if (o !== it && o.kind === 'sprite') o.camera = false;
+        break;
+      case 'botRange': it.botRange = Math.max(20, v); break;
+      case 'botPatrol': it.botPatrol = Math.max(10, v); break;
+      default: it[key] = v;
+    }
+  }
+  function runSetProps(state, b, p) {
+    const t = state.items.find(i => i.id === p.target && i !== b);
+    if (!t || !p.props) return;
+    const dur = Math.max(0, +p.dur || 0);
+    for (const key in p.props) {
+      const q = p.props[key], d = propDef(t.kind, key);
+      if (!q || !q.on || !d) continue;
+      const cur = getProp(t, key);
+      if (d[2] === 'num') {
+        const x = +q.value; if (!isFinite(x)) continue;
+        const to = q.mode === 'add' ? cur + x : q.mode === 'mul' ? cur * x : x;
+        if (dur > 0) {   // số: đổi mượt dần trong "dur" giây
+          const L = state._propTweens || (state._propTweens = []);
+          for (let i = L.length - 1; i >= 0; i--) if (L[i].it === t && L[i].key === key) L.splice(i, 1);
+          L.push({ it: t, key, from: cur, to, e: 0, dur });
+        } else setProp(state, t, key, to);
+      } else if (d[2] === 'bool') setProp(state, t, key, q.value === 'toggle' ? !cur : q.value !== 'off');
+      else setProp(state, t, key, q.value);
+    }
+  }
+  function updatePropTweens(state, dt) {
+    const L = state._propTweens; if (!L || !L.length) return;
+    for (let i = L.length - 1; i >= 0; i--) {
+      const q = L[i]; q.e += dt;
+      const u = Math.min(1, q.e / q.dur);
+      setProp(state, q.it, q.key, q.from + (q.to - q.from) * u);
+      if (u >= 1) L.splice(i, 1);
+    }
+  }
   function applyFlag(cur, v) { return v === 'on' ? true : v === 'off' ? false : !cur; }
   function runTechAction(state, b, r) {
+    if (!b) { runCamAction(state, r); return; }   // chuỗi của Camera
     const p = r.params || {};
     switch (r.action) {
       case 'shake': executeAction(state, b, 'shakeScreen', { intensity: Math.max(0, +p.level || 1) * 2, duration: p.dur != null ? +p.dur : 0.5 }); break;
@@ -635,6 +814,7 @@ function MiniRuntime() {
       case 'var': executeAction(state, b, 'setVar', { name: p.name, mode: p.mode || 'set', value: p.value }); break;
       case 'sound': executeAction(state, b, 'playSound', p); break;
       case 'startBlock': { const o = state.items.find(i => i.id === p.target && i.kind === 'block'); if (o) startTech(state, o); break; }
+      case 'setProps': runSetProps(state, b, p); break;
       case 'stopAnim': if (b._ta) b._ta.running = false; break;
     }
   }
@@ -643,6 +823,88 @@ function MiniRuntime() {
       const tau = sched.R ? sched.R[r.id] : null;
       if (tau != null && tau > a && tau <= z) runTechAction(state, b, r);
     }
+  }
+  /* ---------- ANIMATION CAMERA (1 chuỗi duy nhất: state.camAnim) ---------- */
+  const CAM_DEFAULT = { x: 0, y: 0, zoom: 1, rot: 0, fade: 0, letter: 0, shake: 0 };
+  function evalCam(ta, t, sched, nat) {   // nat = vị trí camera đang bám (sau khi làm mượt)
+    const rel = ta.space !== 'abs', out = {};
+    for (const key in CAM_DEFAULT) {
+      const list = (ta.steps || []).filter(st => st.props && st.props[key] && st.props[key].on)
+        .map(st => ({ st, S: sched.S[st.id], dur: Math.max(0, st.dur || 0), p: st.props[key] })).sort((a, b) => a.S - b.S);
+      let base = CAM_DEFAULT[key];
+      if (!rel && key === 'x') base = nat.x;
+      if (!rel && key === 'y') base = nat.y;
+      out[key] = list.length ? propAt(list, list.length, t, base) : base;
+    }
+    return { abs: !rel, dx: out.x, dy: out.y, ax: out.x, ay: out.y, zoom: clamp(out.zoom, 0.05, 20), rot: out.rot,
+      fade: clamp(out.fade, 0, 1), letter: clamp(out.letter, 0, 0.5), shake: Math.max(0, out.shake), fadeColor: ta.fadeColor || '#000000' };
+  }
+  function camState(state) {
+    return state._camR || (state._camR = { running: false, e: 0, prevT: -1e-9, cycle: 0, used: false, init: false, prevKey: false, prevCond: false, sched: null, clock: 0 });
+  }
+  function startCam(state) {
+    const ta = state.camAnim;
+    if (!ta || !ta.enabled || !ta.steps || !ta.steps.length) return;
+    const R = camState(state);
+    if (R.running && ta.retrigger !== 'restart') return;
+    if (ta.once && R.used) return;
+    R.used = true; R.running = true; R.e = 0; R.prevT = -1e-9; R.cycle = 0; R.sched = techSchedule(ta, null);
+  }
+  function runCamAction(state, r) {
+    const p = r.params || {}, it = state.camera;
+    switch (r.action) {
+      case 'shake': executeAction(state, it, 'shakeScreen', { intensity: Math.max(0, +p.level || 1) * 2, duration: p.dur != null ? +p.dur : 0.5 }); break;
+      case 'signal': sendSignal(state, it, String(p.name || ''), p.to || 'all'); break;
+      case 'var': executeAction(state, it, 'setVar', { name: p.name, mode: p.mode || 'set', value: p.value }); break;
+      case 'sound': executeAction(state, it, 'playSound', p); break;
+      case 'startBlock': { const o = state.items.find(i => i.id === p.target && i.kind === 'block'); if (o) startTech(state, o); break; }
+      case 'setProps': runSetProps(state, null, p); break;
+      case 'stopAnim': camState(state).running = false; break;
+      case 'camFollow': state._camFollow = applyFlag(state._camFollow !== false, p.value); break;
+      case 'camTarget': {
+        const o = state.items.find(i => i.id === p.target && i.kind === 'sprite');
+        for (const s of state.items) if (s.kind === 'sprite') s.camera = (s === o);
+        break;
+      }
+      case 'camSmooth': state._camK = Math.max(0.05, +p.value || 1); break;
+      case 'camBounds': state._camBounds = p.mode === 'off' ? null : { x1: +p.x1 || 0, y1: +p.y1 || 0, x2: +p.x2 || 0, y2: +p.y2 || 0 }; break;
+    }
+  }
+  function updateCamAnim(state, dt) {
+    const ta = state.camAnim;
+    if (!ta || !ta.enabled || !ta.steps || !ta.steps.length) return;
+    const R = camState(state), tg = ta.trigger || { type: 'start' };
+    let fire = false;
+    if (tg.type === 'start') {
+      R.clock += dt;
+      if (!R.init && R.clock >= Math.max(0, +tg.delay || 0)) { R.init = true; fire = true; }
+    } else if (tg.type === 'button') {
+      const ub = ((state.ui && state.ui.buttons) || []).find(x => x.id === tg.button);
+      const down = !!(ub && state.keys && state.keys[ub.key]);
+      if (down && !R.prevKey) fire = true;
+      R.prevKey = down;
+    } else if (tg.type === 'var') {
+      const ok = condPass(state, state.camera, tg.cond);
+      if (ok && !R.prevCond) fire = true;
+      R.prevCond = ok;
+    }
+    if (fire) startCam(state);
+    if (!R.running) return;
+    const sched = R.sched, T = Math.max(0.0001, sched.total), lp = ta.repeat || 'none', cnt = Math.max(0, Math.round(ta.count || 0));
+    R.e += dt;
+    let t, ft, cyc = 0, finished = false;
+    if (lp === 'none') { t = Math.min(R.e, T); ft = t; finished = R.e >= T; }
+    else {
+      const period = lp === 'pingpong' ? 2 * T : T;
+      cyc = Math.floor(R.e / period);
+      if (cnt > 0 && cyc >= cnt) { finished = true; cyc = cnt - 1; t = lp === 'pingpong' ? 0 : T; ft = lp === 'pingpong' ? null : T; }
+      else { const u = R.e - cyc * period; if (lp === 'pingpong' && u > T) { t = 2 * T - u; ft = null; } else { t = u; ft = u; } }
+    }
+    state._camFx = evalCam(ta, t, sched, { x: state.camera.x, y: state.camera.y });
+    if (cyc !== R.cycle) { techRules(state, null, ta, sched, R.prevT, T); R.prevT = -1e-9; R.cycle = cyc; }
+    if (ft != null) { techRules(state, null, ta, sched, R.prevT, ft); R.prevT = ft; }
+    else { techRules(state, null, ta, sched, R.prevT, T); R.prevT = T; }
+    if (finished) { techRules(state, null, ta, sched, R.prevT, T); R.running = false; }
   }
   function techState(b) {
     return b._ta || (b._ta = { running: false, e: 0, prevT: -1e-9, cycle: 0, used: false, init: false, prevTouch: false, prevKey: false, prevCond: false, sched: null });
@@ -656,6 +918,7 @@ function MiniRuntime() {
     R.used = true; R.running = true; R.e = 0; R.prevT = -1e-9; R.cycle = 0; R.sched = techSchedule(ta, b);
   }
   function updateTechAnims(state, dt) {
+    updatePropTweens(state, dt);
     for (const b of state.items) {
       if (b.kind !== 'block' || !b.techAnim || !b.techAnim.enabled || !b.techAnim.steps || !b.techAnim.steps.length) continue;
       const ta = b.techAnim, R = techState(b), tg = ta.trigger || { type: 'start' };
@@ -663,6 +926,9 @@ function MiniRuntime() {
       if (tg.type === 'start') {   // có thể trễ N giây kể từ khi bấm chạy game
         R.clock = (R.clock || 0) + dt;
         if (!R.init && R.clock >= Math.max(0, +tg.delay || 0)) { R.init = true; fire = true; }
+      }
+      else if (tg.type === 'touch' && state.watch) {
+        if (state.watch.id === b.id && !R.init) { R.init = true; fire = true; }
       }
       else if (tg.type === 'touch') {
         const bb = getHitboxes(b).map(x => ({ x: x.x - 3, y: x.y - 3, w: x.w + 6, h: x.h + 6, poly: x.poly }));
@@ -743,6 +1009,7 @@ function MiniRuntime() {
     for (const it of state.items) { it._px = it.x; it._py = it.y; it._pxf = it._xf; }
     for (const p of state.projectiles) { p._px = p.x; p._py = p.y; }
     if (state.camera) { state._pcx = state.camera.x; state._pcy = state.camera.y; }
+    state._pfx = state._camFx ? Object.assign({}, state._camFx) : null;
   }
   function lerpXf(a, b, t) {
     return { dx: a.dx + (b.dx - a.dx) * t, dy: a.dy + (b.dy - a.dy) * t, rot: a.rot + (b.rot - a.rot) * t,
@@ -768,8 +1035,15 @@ function MiniRuntime() {
       cx = cam.x; cy = cam.y; camOk = true;
       cam.x = state._pcx + (cx - state._pcx) * alpha; cam.y = state._pcy + (cy - state._pcy) * alpha;
     }
+    let fxOk = false;
+    if (state._camFx && state._pfx) {
+      const a = state._pfx, b = state._camFx, Lx = {};
+      for (const k in b) Lx[k] = (typeof b[k] === 'number' && typeof a[k] === 'number') ? a[k] + (b[k] - a[k]) * alpha : b[k];
+      state._camFxR = Lx; fxOk = true;
+    }
     try { render(ctx, state, opts); }
     finally {
+      if (fxOk) state._camFxR = null;
       for (const e of sv) { e[0].x = e[1]; e[0].y = e[2]; e[0]._xf = e[3]; }
       for (const e of ps) { e[0].x = e[1]; e[0].y = e[2]; }
       if (camOk) { cam.x = cx; cam.y = cy; }
@@ -1102,6 +1376,14 @@ function MiniRuntime() {
     }
   }
 
+  /* ---------- PHÍM ĐIỀU KHIỂN ---------- */
+  const KEYS_L = ['ArrowLeft', 'a', 'A'], KEYS_R = ['ArrowRight', 'd', 'D'], KEYS_U = ['ArrowUp', 'w', 'W', ' '],
+        KEYS_D = ['ArrowDown', 's', 'S'], KEYS_F = ['Fire', 'x', 'X', 'f', 'F'];
+  function anyKey(keys, list, extra) {
+    for (let i = 0; i < list.length; i++) if (keys[list[i]]) return true;
+    return !!(extra && (keys[extra] || (extra.length === 1 && (keys[extra.toLowerCase()] || keys[extra.toUpperCase()]))));
+  }
+
   function pushSprites(state, it) {
     if (it._dead || !(it.hitboxes && it.hitboxes.length)) return;
     const isPlayer = it.control === 'player';
@@ -1143,7 +1425,7 @@ function MiniRuntime() {
       const other = state.items[i];
       if (other === it || other.kind !== 'block' || other._dead) continue;
       const ob = getHitboxes(other);
-      if (other.hazard && it.hp > 0 && anyHitboxOverlap(getHitboxes(it), ob)) damage(state, it, 10);
+      if (other.hazard && it.hp > 0 && anyHitboxOverlap(getHitboxes(it), ob)) damage(state, it, other.hazardDmg != null ? other.hazardDmg : 10);
       if (!other.solid || !anyHitboxOverlap(mine, ob)) continue;
       if (axis === 'x') {
         const slope = it._onGround && ob.some(q => q.poly);   // leo dốc nhẹ của khối xoay: nâng lên thay vì chặn ngang
@@ -1253,6 +1535,8 @@ function MiniRuntime() {
     }
   }
   function updateBotAI(state, it, dt) {
+    it._flyY = 0;
+    const grav = it._gravityBuff ? it._gravityBuff.mult : (isFinite(it.gravity) ? it.gravity : 1), fly = grav <= 0.0001;
     if (it._patrolOrigin === undefined) { it._patrolOrigin = it.x; it._patrolDir = 1; }
     const ai = aiOf(it);
     const range = it.botRange != null ? it.botRange : 150;
@@ -1292,6 +1576,12 @@ function MiniRuntime() {
         if (minDist > range * 0.65)      it._vx = it._facing * (BASE_SPEED * it.speed * ai.chaseSpeed);
         else if (minDist < ai.keepDist)  it._vx = -it._facing * (BASE_SPEED * it.speed * 0.5);
         else                              it._vx = 0;
+      }
+      if (fly) {   // bot bay: đuổi / bỏ chạy / giữ khoảng cách cả theo chiều dọc
+        const ny = Math.max(-1, Math.min(1, (target.y - it.y) / 30)), spd = BASE_SPEED * it.speed;
+        if (ai.fleeHp > 0 && hpPct < ai.fleeHp) it._flyY = -ny * spd * ai.chaseSpeed;
+        else if (minDist > range * 0.65) it._flyY = ny * spd * ai.chaseSpeed;
+        else if (minDist < ai.keepDist) it._flyY = -ny * spd * 0.5;
       }
     } else if (patrolRange <= 0) {
       it._vx = 0;   // phạm vi tuần = 0 → đứng yên (không tuần tra)
@@ -1372,20 +1662,24 @@ function MiniRuntime() {
 
     const speedMult = it._speedBuff ? it._speedBuff.mult : 1;
     const gravMult  = it._gravityBuff ? it._gravityBuff.mult : (isFinite(it.gravity) ? it.gravity : 1);
+    const flying = (it.control === 'player' || it.control === 'bot') && gravMult <= 0.0001;   // trọng lực = 0 → bay tự do 4 hướng
 
-    let moveX = 0, jump = false, fire = false;
+    let moveX = 0, moveY = 0, jump = false, fire = false;
     if (it.control === 'player') {
-      if (keys['ArrowLeft']  || keys['a'] || keys['A']) moveX -= 1;
-      if (keys['ArrowRight'] || keys['d'] || keys['D']) moveX += 1;
-      if (keys['ArrowUp'] || keys['w'] || keys['W'] || keys[' ']) jump = true;
-      if (keys['Fire'] || keys['x'] || keys['X'] || keys['f'] || keys['F']) fire = true;
+      if (anyKey(keys, KEYS_L)) moveX -= 1;
+      if (anyKey(keys, KEYS_R)) moveX += 1;
+      if (anyKey(keys, KEYS_U)) { if (flying) moveY -= 1; else jump = true; }
+      if (flying && anyKey(keys, KEYS_D)) moveY += 1;
+      if (anyKey(keys, KEYS_F)) fire = true;
       if (keys['_joy_active']) {
         const jx = keys['_joy_x'] || 0, jy = keys['_joy_y'] || 0;
         if (jx < -0.28) moveX = -1;
         else if (jx > 0.28) moveX = 1;
         else moveX = jx * 1.2;
-        if (jy < -0.65 && it._onGround) jump = true;
+        if (flying) { if (jy < -0.28) moveY = -1; else if (jy > 0.28) moveY = 1; else moveY = jy * 1.2; }
+        else if (jy < -0.65 && it._onGround) jump = true;
       }
+      if (flying && moveX !== 0 && moveY !== 0) { moveX *= 0.7071; moveY *= 0.7071; }   // đi chéo không nhanh hơn
       if (fire) tryShoot(state, it);
       if (jump && it._onGround && !(it._customAnim && it._customAnim.lock)) {   // animation khoá di chuyển cũng khoá nhảy
         it._vy = -BASE_JUMP * it.jumpPower;
@@ -1403,13 +1697,15 @@ function MiniRuntime() {
         it._facing = nf;
       }
       it._vx = moveX * BASE_SPEED * it.speed * speedMult;
+      it._flyY = moveY * BASE_SPEED * it.speed * speedMult;
     } else if (it.control === 'bot') {
       updateBotAI(state, it, dt);
-    } else { it._vx = 0; }
+    } else { it._vx = 0; it._flyY = 0; }
 
     if (it._customAnim && it._customAnim.lock) it._vx = 0;   // animation tuỳ chỉnh khoá di chuyển
     const wasOnGround = it._onGround;
-    if (gravMult > 0) it._vy += BASE_GRAVITY * gravMult * dt * 60;
+    if (flying) it._vy = (it._customAnim && it._customAnim.lock) ? 0 : (it._flyY || 0);
+    else if (gravMult > 0) it._vy += BASE_GRAVITY * gravMult * dt * 60;
     else { it._vy *= 0.85; if (Math.abs(it._vy) < 0.02) it._vy = 0; }
     if (!isFinite(it._vx)) it._vx = 0;
     if (!isFinite(it._vy)) it._vy = 0;
@@ -1442,8 +1738,8 @@ function MiniRuntime() {
     else if (it._shootAnimTime > 0 && it.animations.shoot && it.animations.shoot.frames.length) st = 'shoot';
     else if (it._invuln > 0 && it.animations.hurt && it.animations.hurt.frames.length) st = 'hurt';
     else if (it._turnTime > 0 && it.animations.turn && it.animations.turn.frames.length) st = 'turn';
-    else if (!it._onGround) st = 'jump';
-    else if (Math.abs(it._vx) > 0.15) st = 'run';
+    else if (!it._onGround && !flying) st = 'jump';
+    else if (Math.abs(it._vx) > 0.15 || (flying && Math.abs(it._vy) > 0.15)) st = 'run';
 
     if (it._prevState !== st) {
       it._animFrame = 0; it._animTime = 0;
@@ -1477,6 +1773,7 @@ function MiniRuntime() {
   }
 
   function updateBlock(it, dt) {
+    if (it.isText && it._twT != null) it._twT += dt;
     if (it._customAnim && !it._customAnim.loop) {
       it._customAnim.t -= dt;
       if (it._customAnim.t <= 0) { it._customAnim = null; it._animFrame = 0; it._animTime = 0; }
@@ -1535,9 +1832,17 @@ function MiniRuntime() {
     }
     const tx = target ? target.x : VW / 2;
     const ty = target ? target.y : VH / 2;
-    const k = 1 - Math.pow(0.001, dt);
-    state.camera.x += (tx - state.camera.x) * Math.min(1, k * 1.6);
-    state.camera.y += (ty - state.camera.y) * Math.min(1, k * 1.6);
+    const k = (1 - Math.pow(0.001, dt)) * (state._camK || 1);
+    if (state._camFollow !== false) {
+      state.camera.x += (tx - state.camera.x) * Math.min(1, k * 1.6);
+      state.camera.y += (ty - state.camera.y) * Math.min(1, k * 1.6);
+    }
+    const B = state._camBounds;   // giới hạn vùng nhìn của camera
+    if (B) {
+      const lx = B.x1 + VW / 2, hx = B.x2 - VW / 2, ly = B.y1 + VH / 2, hy = B.y2 - VH / 2;
+      state.camera.x = lx > hx ? (B.x1 + B.x2) / 2 : clamp(state.camera.x, lx, hx);
+      state.camera.y = ly > hy ? (B.y1 + B.y2) / 2 : clamp(state.camera.y, ly, hy);
+    }
   }
 
   /* ---------- DRAW ---------- */
@@ -1582,17 +1887,78 @@ function MiniRuntime() {
     }
     ctx.restore();
   }
+  const HPB_DEF = { x: null, y: null, w: 52, h: 6, auto: true, color: '#3ddc84', lost: '#2a1420', numPos: 'none', gap: 6, fontId: '', size: 12, numColor: '#ffffff', fmt: '{cur}/{max}' };
+  function hpBarGeom(it) {   // hình chữ nhật thanh máu: trên đầu (mặc định) hoặc cố định tại 1 điểm trong thế giới
+    const c = Object.assign({}, HPB_DEF, it.hpBar || {});
+    if (it.hpMode === 'fixed') {
+      const cx = c.x != null ? c.x : it.x, cy = c.y != null ? c.y : it.y - it.h / 2 - 40;
+      return { x: cx - c.w / 2, y: cy - c.h / 2, w: c.w, h: c.h };
+    }
+    return { x: it.x - c.w / 2, y: it.y - it.h / 2 - 14, w: c.w, h: c.h };
+  }
   function drawHPBar(ctx, it) {
-    const w = 52, h = 6;
-    const x = it.x - w/2, y = it.y - it.h/2 - 14;
-    const pct = Math.max(0, Math.min(1, it.hp / it.maxHp));
+    const c = Object.assign({}, HPB_DEF, it.hpBar || {}), g = hpBarGeom(it);
+    const pct = Math.max(0, Math.min(1, it.hp / Math.max(1, it.maxHp)));
     ctx.save();
-    ctx.fillStyle = 'rgba(0,0,0,.72)'; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
-    ctx.fillStyle = '#2a1420'; ctx.fillRect(x, y, w, h);
-    ctx.fillStyle = pct > 0.5 ? '#3ddc84' : pct > 0.25 ? '#ffb86b' : '#ff5a6e';
-    ctx.fillRect(x, y, w * pct, h);
+    ctx.fillStyle = 'rgba(0,0,0,.72)'; ctx.fillRect(g.x - 2, g.y - 2, g.w + 4, g.h + 4);
+    ctx.fillStyle = c.lost; ctx.fillRect(g.x, g.y, g.w, g.h);
+    ctx.fillStyle = c.auto ? (pct > 0.5 ? '#3ddc84' : pct > 0.25 ? '#ffb86b' : '#ff5a6e') : c.color;
+    ctx.fillRect(g.x, g.y, g.w * pct, g.h);
     ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1;
-    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    ctx.strokeRect(g.x + 0.5, g.y + 0.5, g.w - 1, g.h - 1);
+    if (c.numPos === 'center' || c.numPos === 'right' || c.numPos === 'left') {
+      const txt = String(c.fmt == null ? '{cur}/{max}' : c.fmt).replace(/\{cur\}/g, String(Math.max(0, Math.ceil(it.hp))))
+        .replace(/\{max\}/g, String(Math.round(it.maxHp))).replace(/\{pct\}/g, String(Math.round(pct * 100)));
+      ctx.font = Math.max(4, +c.size || 12) + 'px ' + (c.fontId ? '"mnhr_' + c.fontId + '",' : '') + 'system-ui,sans-serif';
+      ctx.textBaseline = 'middle';
+      const cy = g.y + g.h / 2, gap = Math.max(0, +c.gap || 0);
+      let x;
+      if (c.numPos === 'center') { ctx.textAlign = 'center'; x = g.x + g.w / 2; ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.strokeText(txt, x, cy); }
+      else if (c.numPos === 'right') { ctx.textAlign = 'left'; x = g.x + g.w + 2 + gap; }
+      else { ctx.textAlign = 'right'; x = g.x - 2 - gap; }
+      ctx.fillStyle = c.numColor; ctx.fillText(txt, x, cy);
+    }
+    ctx.restore();
+  }
+  function fontCss(it) { const t = it.txt || {}; return Math.max(4, +t.size || 24) + 'px ' + (t.fontId ? '"mnhr_' + t.fontId + '",' : '') + 'system-ui,sans-serif'; }
+  function wrapLines(str, lc) {   // ngắt dòng theo số chữ tối đa trong 1 dòng (ưu tiên ngắt ở dấu cách)
+    const out = [];
+    for (const para of String(str).split('\n')) {
+      if (!(lc > 0)) { out.push(para); continue; }
+      let cur = '';
+      for (const word of para.split(' ')) {
+        let w = word;
+        while (w.length > lc) { if (cur) { out.push(cur); cur = ''; } out.push(w.slice(0, lc)); w = w.slice(lc); }
+        if (!cur) cur = w; else if ((cur + ' ' + w).length <= lc) cur += ' ' + w; else { out.push(cur); cur = w; }
+      }
+      out.push(cur);
+    }
+    return out.length ? out : [''];
+  }
+  function textLayout(ctx, it) {
+    const t = it.txt || {};
+    const lines = wrapLines(t.content == null ? '' : t.content, Math.max(0, Math.round(+t.lineChars || 0)));
+    ctx.save(); ctx.font = fontCss(it);
+    const widths = lines.map(l => ctx.measureText(l).width);
+    ctx.restore();
+    const lh = Math.round(Math.max(4, +t.size || 24) * 1.25);
+    let w = 1; for (const x of widths) if (x > w) w = x;
+    return { lines, widths, lh, w, h: lh * lines.length };
+  }
+  function drawTextItem(ctx, it, cx, cy) {   // vẽ chữ, tâm tại (cx, cy); chạy chữ khi it._twT != null
+    const t = it.txt || {}, L = textLayout(ctx, it);
+    ctx.save();
+    ctx.font = fontCss(it); ctx.fillStyle = t.color || '#ffffff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    const left = cx - it.w / 2, top = cy - L.h / 2;
+    let remain = (it._twT != null && +t.speed > 0) ? Math.floor(it._twT * t.speed) : Infinity;
+    for (let i = 0; i < L.lines.length; i++) {
+      const line = L.lines[i];
+      const part = remain >= line.length ? line : line.slice(0, Math.max(0, remain));
+      remain -= line.length;
+      const x = t.align === 'left' ? left : t.align === 'right' ? left + it.w - L.widths[i] : cx - L.widths[i] / 2;
+      if (part) ctx.fillText(part, x, top + L.lh * i + L.lh / 2);
+      if (remain <= 0) break;
+    }
     ctx.restore();
   }
   function drawBlock(ctx, it, editor) {
@@ -1607,6 +1973,7 @@ function MiniRuntime() {
     ctx.restore();
   }
   function drawBlockBase(ctx, it, editor) {
+    if (it.isText) { drawTextItem(ctx, it, it.x, it.y); if (editor) drawBlockEditorOverlay(ctx, it); return; }
     const anim = it.animations && it.animations[it._customAnim ? it._customAnim.key : 'default'];
     if (anim && anim.frames && anim.frames.length) {
       const idx = (it._animFrame || 0) % anim.frames.length;
@@ -1709,108 +2076,160 @@ function MiniRuntime() {
     ctx.arcTo(x, y, x + w, y, r);
     ctx.closePath();
   }
-  function drawCircleBtn(ctx, b, label, active, color) {
-    if (!b) return;
+  function btnPath(ctx, b) {
+    ctx.beginPath();
+    if (b.shape === 'circle') ctx.ellipse(b.x, b.y, b.w / 2, b.h / 2, 0, 0, Math.PI * 2);
+    else if (b.shape === 'rect') ctx.rect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
+    else roundRect(ctx, b.x - b.w / 2, b.y - b.h / 2, b.w, b.h, Math.min(10, b.w / 2, b.h / 2));
+  }
+  function hitBtn(b, p, pad) {
+    if (!b) return false;
+    const hw = b.w / 2 + (pad || 0), hh = b.h / 2 + (pad || 0), dx = p.x - b.x, dy = p.y - b.y;
+    if (b.shape === 'circle') return (dx * dx) / (hw * hw) + (dy * dy) / (hh * hh) <= 1;
+    return Math.abs(dx) <= hw && Math.abs(dy) <= hh;
+  }
+  function btnImg(b, active) {   // chưa có ảnh của trạng thái này thì dùng ảnh còn lại
+    const m = b.imgs; if (!m) return null;
+    const e = active ? (m.down || m.up) : (m.up || m.down);
+    return (e && e.img && e.img.naturalWidth > 0) ? e.img : null;
+  }
+  function drawBtnImg(ctx, b, im) {   // giữ tỉ lệ ảnh, vừa khung w×h của nút
+    const k = Math.min(b.w / im.naturalWidth, b.h / im.naturalHeight), w = im.naturalWidth * k, h = im.naturalHeight * k;
+    ctx.drawImage(im, b.x - w / 2, b.y - h / 2, w, h);
+  }
+  function drawBtn(ctx, b, active, label, fillOn, px) {
+    if (!b || b.show === false) return;
+    const im = btnImg(b, active);
     ctx.save();
-    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI*2);
-    ctx.fillStyle = active ? color + 'cc' : 'rgba(255,255,255,.12)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,.28)'; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.fillStyle = '#e6e9ef';
-    ctx.font = 'bold 18px system-ui, sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(label, b.x, b.y + 1);
+    if (im) drawBtnImg(ctx, b, im);
+    else {
+      btnPath(ctx, b);
+      ctx.fillStyle = active ? fillOn : 'rgba(255,255,255,.12)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.28)'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = '#e6e9ef';
+      ctx.font = 'bold ' + px + 'px system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(label, b.x, b.y + 1);
+    }
     ctx.restore();
   }
 
   function drawUI(ctx, state) {
     const ui = state.ui || defaultUI();
-    if (ui.mainMenu && ui.mainMenu.enabled && state.showMenu) {
-      ctx.save();
-      ctx.fillStyle = ui.mainMenu.bg || '#0e1116';
-      ctx.fillRect(0, 0, VW, VH);
-      ctx.fillStyle = ui.mainMenu.titleColor || '#ffb86b';
-      ctx.font = 'bold 44px system-ui, -apple-system, sans-serif';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(ui.mainMenu.title || 'Game', VW/2, VH/2 - 24);
-      ctx.fillStyle = ui.mainMenu.subColor || '#a8b6cc';
-      ctx.font = '16px system-ui, sans-serif';
-      ctx.fillText(ui.mainMenu.subtitle || 'Nhấn để bắt đầu', VW/2, VH/2 + 28);
-      ctx.restore();
-      return;
-    }
     if (!state.playing) return;
-    const L = ui.layout;
+    const L = ui.layout, K = state.keys || {};
+    const main = (k) => { const b = L[k], d = UI_MAIN_DEF[k]; if (b) drawBtn(ctx, b, K[b.key], d.glyph, d.color + 'cc', 18); };
     if (ui.mode === 'joystick') {
       ctx.save();
       ctx.beginPath();
       ctx.arc(L.joyBase.x, L.joyBase.y, L.joyBase.r, 0, Math.PI*2);
       ctx.fillStyle = 'rgba(255,255,255,.08)'; ctx.fill();
       ctx.strokeStyle = 'rgba(255,255,255,.28)'; ctx.lineWidth = 2; ctx.stroke();
-      const jx = state.keys['_joy_x'] || 0, jy = state.keys['_joy_y'] || 0;
+      const jx = K['_joy_x'] || 0, jy = K['_joy_y'] || 0;
       const kx = L.joyBase.x + jx * (L.joyBase.r - L.joyKnob.r);
       const ky = L.joyBase.y + jy * (L.joyBase.r - L.joyKnob.r);
       ctx.beginPath();
       ctx.arc(kx, ky, L.joyKnob.r, 0, Math.PI*2);
-      ctx.fillStyle = state.keys['_joy_active'] ? 'rgba(124,92,255,.85)' : 'rgba(124,92,255,.55)';
+      ctx.fillStyle = K['_joy_active'] ? 'rgba(124,92,255,.85)' : 'rgba(124,92,255,.55)';
       ctx.fill();
       ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1.5; ctx.stroke();
       ctx.restore();
-      drawCircleBtn(ctx, L.jump, '▲', state.keys[' '], '#7c5cff');
-      drawCircleBtn(ctx, L.fire, 'F', state.keys['Fire'], '#ff7b5a');
+      main('jump'); main('fire'); main('down');
     } else {
-      drawCircleBtn(ctx, L.left,  '◀', state.keys['ArrowLeft'],  '#7c5cff');
-      drawCircleBtn(ctx, L.right, '▶', state.keys['ArrowRight'], '#7c5cff');
-      drawCircleBtn(ctx, L.fire,  'F', state.keys['Fire'],       '#ff7b5a');
-      drawCircleBtn(ctx, L.jump,  '▲', state.keys[' '],           '#3ddc84');
+      main('left'); main('right'); main('fire'); main('jump'); main('down');
     }
     if (ui.buttons && ui.buttons.length) {
-      for (const b of ui.buttons) {
-        const active = state.keys[b.key];
-        ctx.save();
-        const w = b.w || 70, h = b.h || 40;
-        roundRect(ctx, b.x - w/2, b.y - h/2, w, h, 10);
-        ctx.fillStyle = active ? 'rgba(124,92,255,.75)' : 'rgba(255,255,255,.14)';
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,.3)'; ctx.lineWidth = 1.5; ctx.stroke();
-        ctx.fillStyle = '#e6e9ef';
-        ctx.font = 'bold 13px system-ui, sans-serif';
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(b.label || b.key, b.x, b.y + 1);
-        ctx.restore();
-      }
+      for (const b of ui.buttons) drawBtn(ctx, b, K[b.key], b.label || b.key, 'rgba(124,92,255,.75)', 13);
     }
   }
 
   function hitUIButton(p, ui) {
     ui = ui || defaultUI();
-    if (ui.mainMenu && ui.mainMenu.enabled) return '__menu__';
     const L = ui.layout;
-    const test = (b, key) => {
-      if (!b) return null;
-      const dx = p.x - b.x, dy = p.y - b.y;
-      return (dx*dx + dy*dy <= b.r*b.r) ? key : null;
-    };
+    const hit = (k) => { const b = L[k]; return (b && b.show !== false && hitBtn(b, p)) ? b.key : null; };
+    let k;
     if (ui.mode === 'joystick') {
-      let k;
-      if ((k = test(L.jump, ' '))) return k;
-      if ((k = test(L.fire, 'Fire'))) return k;
+      if ((k = hit('jump'))) return k;
+      if ((k = hit('down'))) return k;
+      if ((k = hit('fire'))) return k;
       const dx = p.x - L.joyBase.x, dy = p.y - L.joyBase.y;
       if (dx*dx + dy*dy <= L.joyBase.r * L.joyBase.r) return '__joy__';
     } else {
-      let k;
-      if ((k = test(L.left, 'ArrowLeft'))) return k;
-      if ((k = test(L.right, 'ArrowRight'))) return k;
-      if ((k = test(L.jump, ' '))) return k;
-      if ((k = test(L.fire, 'Fire'))) return k;
+      if ((k = hit('left'))) return k;
+      if ((k = hit('right'))) return k;
+      if ((k = hit('jump'))) return k;
+      if ((k = hit('down'))) return k;
+      if ((k = hit('fire'))) return k;
     }
     if (ui.buttons) {
-      for (const b of ui.buttons) {
-        const w = b.w || 70, h = b.h || 40;
-        if (p.x >= b.x - w/2 && p.x <= b.x + w/2 && p.y >= b.y - h/2 && p.y <= b.y + h/2) return b.key;
-      }
+      for (const b of ui.buttons) if (b.show !== false && hitBtn(b, p)) return b.key;
     }
     return null;
+  }
+
+  function mediaImg(m, t) {
+    if (!m || !m.frames || !m.frames.length) return null;
+    const n = m.frames.length; let i = Math.floor(Math.max(0, t) * (m.fps || 8));
+    i = m.loop === false ? Math.min(i, n - 1) : i % n;
+    const f = m.frames[i];
+    return (f && f.img && f.img.naturalWidth > 0) ? f.img : null;
+  }
+  function drawScreen(ctx, scr, t, pressedId, dim) {   // nền (phủ kín, giữ tỉ lệ ảnh) + các vật thể / nút
+    if (!scr) return;
+    ctx.save();
+    if (dim) { ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(0, 0, VW, VH); }
+    const bg = mediaImg(scr.bg, t);
+    if (bg) {
+      const k = Math.max(VW / bg.naturalWidth, VH / bg.naturalHeight), w = bg.naturalWidth * k, h = bg.naturalHeight * k;
+      ctx.drawImage(bg, (VW - w) / 2, (VH - h) / 2, w, h);
+    }
+    for (const o of scr.objects || []) {
+      if (o.type === 'button') {
+        const pressed = pressedId === o.id, m = pressed ? (o.imgs.down || o.imgs.up) : (o.imgs.up || o.imgs.down), im = mediaImg(m, t);
+        if (im) drawBtnImg(ctx, o, im);
+        else {
+          btnPath(ctx, o);
+          ctx.fillStyle = pressed ? 'rgba(124,92,255,.85)' : 'rgba(255,255,255,.16)'; ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+          ctx.fillStyle = o.color || '#ffffff';
+          ctx.font = 'bold ' + (o.size || 18) + 'px ' + (o.fontId ? '"mnhr_' + o.fontId + '",' : '') + 'system-ui,sans-serif';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(o.label || '', o.x, o.y + 1);
+        }
+      } else {
+        const im = mediaImg(o.media, t);
+        if (im) drawBtnImg(ctx, o, im);
+      }
+    }
+    ctx.restore();
+  }
+  function screenOn(state) { return state.screen === 'menu' || state.screen === 'over'; }
+  function worldRuns(state) { return !screenOn(state); }
+  function initialScreen(ui, skipMenu) { return (!skipMenu && ui && ui.screens && ui.screens.menu.enabled) ? 'menu' : 'play'; }
+  function updateScreens(state, raw) {   // đồng hồ màn hình + chuyển sang Game Over khi NV chính chết
+    const S = state.ui && state.ui.screens; if (!S || state.watch) return;
+    state._scrT = (state._scrT || 0) + raw;
+    if (state.screen === 'play' && S.over.enabled) {
+      let dead = false;
+      for (const it of state.items) if (it.kind === 'sprite' && it.control === 'player' && it._dead) { dead = true; break; }
+      if (dead) {
+        state._overT = (state._overT || 0) + raw;
+        if (state._overT >= (S.over.delay != null ? S.over.delay : 1)) { state.screen = 'over'; state._scrT = 0; state._scrDown = null; }
+      } else state._overT = 0;
+    }
+  }
+  function screenPointer(state, kind, p) {   // 'down' / 'up' → trả về hành động cần máy chủ làm ('restart' | 'menu') hoặc 'start'
+    const scr = state.screen === 'menu' ? state.ui.screens.menu : (state.screen === 'over' ? state.ui.screens.over : null);
+    if (!scr) return null;
+    const hit = () => { for (let i = scr.objects.length - 1; i >= 0; i--) { const o = scr.objects[i]; if (o.type === 'button' && hitBtn(o, p)) return o; } return null; };
+    if (kind === 'down') { const o = hit(); state._scrDown = o ? o.id : null; return null; }
+    const id = state._scrDown; state._scrDown = null;
+    if (!id) return null;
+    const o = hit(); if (!o || o.id !== id) return null;
+    let act = o.action;
+    if (state.screen === 'menu') act = 'start'; else if (act === 'start') act = 'restart';
+    if (act === 'start') { state.screen = 'play'; state._scrT = 0; state._overT = 0; if (state.bgmCtl) state.bgmCtl.trigger('start'); }
+    return act;
   }
 
   function render(ctx, state, opts) {
@@ -1822,6 +2241,7 @@ function MiniRuntime() {
     ctx.clearRect(0, 0, VW, VH);
     ctx.fillStyle = '#0e1116';
     ctx.fillRect(0, 0, VW, VH);
+    if (!editor && state.screen === 'menu' && state.ui && state.ui.screens) { drawScreen(ctx, state.ui.screens.menu, state._scrT || 0, state._scrDown, false); return; }
 
     // Screen shake
     ctx.save();
@@ -1832,14 +2252,21 @@ function MiniRuntime() {
       const dy = (Math.random() - 0.5) * 2 * shake.intensity * k;
       ctx.translate(dx, dy);
     }
-    ctx.translate(VW/2 - cam.x, VH/2 - cam.y);
+    const fx = (!editor && (state._camFxR || state._camFx)) || null;
+    if (fx) {
+      if (fx.shake > 0) ctx.translate((Math.random() - 0.5) * 2 * fx.shake, (Math.random() - 0.5) * 2 * fx.shake);
+      ctx.translate(VW / 2, VH / 2);
+      if (fx.rot) ctx.rotate(fx.rot * Math.PI / 180);
+      if (fx.zoom !== 1) ctx.scale(fx.zoom, fx.zoom);
+      ctx.translate(-(fx.abs ? fx.ax : cam.x + fx.dx), -(fx.abs ? fx.ay : cam.y + fx.dy));
+    } else ctx.translate(VW/2 - cam.x, VH/2 - cam.y);
     if (editor) drawGrid(ctx, cam.x, cam.y);
 
     for (const it of state.items) if (it.kind === 'block' && !it._dead) drawBlock(ctx, it, editor);
     for (const it of state.items) {
-      if (it.kind === 'sprite') {
+      if (it.kind === 'sprite' && !state.watch) {
         drawSprite(ctx, it);
-        if (it.hpMode === 'bar' && !it._dead) drawHPBar(ctx, it);
+        if ((it.hpMode === 'bar' || it.hpMode === 'fixed') && !it._dead) drawHPBar(ctx, it);
       }
     }
     for (const p of state.projectiles) drawProjectile(ctx, p);
@@ -1867,6 +2294,13 @@ function MiniRuntime() {
           ctx.strokeStyle = 'rgba(61,220,132,.95)';
           ctx.setLineDash([]); ctx.lineWidth = 1.5;
           ctx.strokeRect(b.x, b.y, b.w, b.h);
+        }
+        if (sel.kind === 'sprite' && sel.hpMode === 'fixed') {
+          const hg = hpBarGeom(sel);
+          ctx.strokeStyle = 'rgba(255,200,80,.9)'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.5;
+          ctx.strokeRect(hg.x - 6, hg.y - 6, hg.w + 12, hg.h + 12); ctx.setLineDash([]);
+          ctx.fillStyle = 'rgba(255,200,80,.9)'; ctx.font = 'bold 10px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+          ctx.fillText('HP (kéo để dời)', hg.x + hg.w / 2, hg.y - 8);
         }
         if (sel.kind === 'sprite' && sel.camera) {
           ctx.fillStyle = 'rgba(255,200,80,.9)';
@@ -1898,19 +2332,25 @@ function MiniRuntime() {
     }
     ctx.restore();
 
+    if (fx) {
+      if (fx.letter > 0) { const hb = Math.round(VH * fx.letter); ctx.fillStyle = '#000'; ctx.fillRect(0, 0, VW, hb); ctx.fillRect(0, VH - hb, VW, hb); }
+      if (fx.fade > 0) { ctx.save(); ctx.globalAlpha = fx.fade; ctx.fillStyle = fx.fadeColor || '#000'; ctx.fillRect(0, 0, VW, VH); ctx.restore(); }
+    }
+    if (!editor && state.screen === 'over' && state.ui && state.ui.screens) { drawScreen(ctx, state.ui.screens.over, state._scrT || 0, state._scrDown, true); return; }
     if (!editor || opts.forceUIDraw) drawUI(ctx, state);
   }
 
   return {
     VW, VH,
     BASE_SPEED, BASE_JUMP, BASE_GRAVITY,
-    defaultUI,
+    getProp, PROP_DEFS, evalCam, updateCamAnim,
+    defaultUI, normalizeUI, defaultScreens, screenFrames, drawScreen, screenOn, worldRuns, initialScreen, updateScreens, screenPointer, UI_MAIN, UI_MAIN_DEF, btnPath, hitBtn, btnImg, drawBtnImg,
     getBounds, getHitboxes, aabb, damage,
     resolveCollisions, updateItem, updateBlock,
     updateProjectiles, updateCamera,
     updateParticles, updateFloatingTexts, updateShake,
     render, drawUI, hitUIButton, spawnBullet, tryShoot,
-    fireEvent, executeAction, frameOf, initVars, bodyBoxes, respawnItem, AI_DEF, clampAI, createBGM, updateBGM, runFixed, snapshotPrev, renderInterp, drawFps, FIXED_DT, updateTechAnims, evalTech, techSchedule, startTech, blockBoxes, satMTV, makeRotBox, axisPush, easeFn
+    fireEvent, executeAction, frameOf, initVars, bodyBoxes, respawnItem, AI_DEF, clampAI, createBGM, updateBGM, runFixed, snapshotPrev, renderInterp, drawFps, FIXED_DT, updateTechAnims, evalTech, techSchedule, hpBarGeom, textLayout, drawTextItem, wrapLines, startTech, blockBoxes, satMTV, makeRotBox, axisPush, easeFn
   };
 }
 
@@ -2085,9 +2525,10 @@ const State = {
   currentProjectId: null,
   tab: 'scene',
   ui: RT.defaultUI(),
-  uiSelected: null, uiDrag: null,
-  showMenu: false, fullscreen: false, dirty: false,
-  varDefs: [], vars: {},
+  camAnim: null,
+  uiSelected: null, uiDrag: null, uiScreen: 'hud', screen: null,
+  fullscreen: false, dirty: false,
+  varDefs: [], vars: {}, fonts: [],
   res: { scale: 1, pixel: false },
   opts: { turnAnim: true, fixedStep: true, lowFx: false, showFps: false }, music: { tracks: [] }, bgmCtl: null
 };
@@ -2802,7 +3243,7 @@ function makeBlock(o) {
   return Object.assign({
     id: uid(), kind: 'block', name,
     x: VW/2, y: VH - 30, w: 96, h: 32,
-    solid: true, hazard: false,
+    solid: true, hazard: false, hazardDmg: 10,
     tex: { all: null, top: null, bottom: null, left: null, right: null },
     hitboxes: [],
     animations: { default: emptyAnim() },
@@ -2960,7 +3401,7 @@ function renderLayers() {
     } else {
       thumb.textContent = item.kind === 'sprite'
         ? (item.control === 'bot' ? 'BOT' : 'NV')
-        : (item.hazard ? '!' : 'KH');
+        : (item.isText ? 'Aa' : (item.hazard ? '!' : 'KH'));
     }
     card.appendChild(thumb);
     const nm = document.createElement('div');
@@ -3275,7 +3716,7 @@ function renderEventCard(item, ev, idx) {
     if (!btns.length) card.appendChild(el('div', 'ev-hint', 'Chưa có nút tuỳ chỉnh. Tạo ở tab UI, mục "Nút tùy chỉnh".'));
     else {
       if (!btns.some(b => b.id === tp.button)) tp.button = btns[0].id;
-      card.appendChild(row('Nút', selectInput(tp.button, btns.map(b => [b.id, (b.label || 'Nút') + ' (' + b.key + ')']), v => tp.button = v)));
+      card.appendChild(row('Nút', selectInput(tp.button, btns.map(b => [b.id, (b.label || 'Nút') + ' (' + keyLabel(b.key) + ')']), v => tp.button = v)));
       card.appendChild(row('Kiểu', selectInput(tp.mode || 'press', [['press', 'Vừa nhấn'], ['hold', 'Đang giữ (lặp)'], ['release', 'Vừa nhả']], v => { tp.mode = v; renderInspector(); scheduleSave(); })));
       if (tp.mode === 'hold') card.appendChild(row('Lặp mỗi (s)', numInput(tp.repeat != null ? tp.repeat : 0.2, v => tp.repeat = Math.max(0.05, v), 0.05, 0.05)));
       card.appendChild(el('div', 'ev-hint', 'Mẹo: đặt "Phím" của nút thành tên riêng (vd B1) để không kích hoạt bắn đạn.'));
@@ -3469,10 +3910,14 @@ function renderInspector() {
     document.getElementById('btnUI').classList.remove('on'); renderInspector(); };
   tUI.onclick    = () => { State.tab = 'ui';    State.selectedId = null;
     document.getElementById('btnUI').classList.add('on');    renderInspector(); };
-  tabs.appendChild(tScene); tabs.appendChild(tUI);
+  const tCam = el('div', 'tab' + (State.tab === 'cam' ? ' on' : ''), 'Camera');
+  tCam.onclick = () => { State.tab = 'cam'; State.selectedId = null; State.uiSelected = null;
+    document.getElementById('btnUI').classList.remove('on'); renderInspector(); };
+  tabs.appendChild(tScene); tabs.appendChild(tUI); tabs.appendChild(tCam);
   root.appendChild(tabs);
 
   if (State.tab === 'ui') { renderUIInspector(root); return; }
+  if (State.tab === 'cam') { renderCamInspector(root); return; }
 
   const item = State.items.find(i => i.id === State.selectedId);
   if (!item) {
@@ -3492,11 +3937,12 @@ function renderSpriteInspector(root, item) {
   root.appendChild(row('X', numInput(Math.round(item.x), v => item.x = v, 1)));
   root.appendChild(row('Y', numInput(Math.round(item.y), v => item.y = v, 1)));
 
-  root.appendChild(sectionHeader('Kích thước'));
-  const sg = el('div', 'grid4');
-  sg.appendChild(row('W', numInput(item.w, v => { item.w = Math.max(4,v); if (!item.hitboxes || !item.hitboxes.length) item.hb.hw = item.w/2; }, 1, 4)));
-  sg.appendChild(row('H', numInput(item.h, v => { item.h = Math.max(4,v); if (!item.hitboxes || !item.hitboxes.length) item.hb.hh = item.h/2; }, 1, 4)));
-  root.appendChild(sg);
+  sizeSection(root, item, () => {
+    const sg = el('div', 'grid4');
+    sg.appendChild(row('W', numInput(item.w, v => { item.w = Math.max(4,v); if (!item.hitboxes || !item.hitboxes.length) item.hb.hw = item.w/2; }, 1, 4)));
+    sg.appendChild(row('H', numInput(item.h, v => { item.h = Math.max(4,v); if (!item.hitboxes || !item.hitboxes.length) item.hb.hh = item.h/2; }, 1, 4)));
+    root.appendChild(sg);
+  });
 
   root.appendChild(sectionHeader('Hitbox'));
   root.appendChild(hitboxButton(item));
@@ -3616,8 +4062,15 @@ function renderSpriteInspector(root, item) {
     item.hp = Math.min(item.hp, item.maxHp);
   }, 1, 1)));
   root.appendChild(row('Kiểu HP', selectInput(item.hpMode, [
-    ['default', 'Mặc định'], ['bar', 'Thanh HP trên đầu']
-  ], v => item.hpMode = v)));
+    ['default', 'Mặc định (ẩn)'], ['bar', 'Thanh HP trên đầu'], ['fixed', 'Thanh HP cố định tại 1 điểm']
+  ], v => {
+    const wasDefault = item.hpMode === 'default';
+    item.hpMode = v;
+    if (wasDefault || !item.hpBar) item.hpBar = sanitizeHpBar(Object.assign({}, item.hpBar || {}, { auto: false }));   // chọn kiểu thanh máu mới → mặc định màu xanh lá cố định
+    if (v === 'fixed' && item.hpBar.x == null) { item.hpBar.x = Math.round(item.x); item.hpBar.y = Math.round(item.y - item.h / 2 - 40); }
+    renderInspector();
+  })));
+  renderHpBarSection(root, item);
   root.appendChild(row('Bất tử (s)', numInput(item.iframe, v => item.iframe = Math.max(0, v), 0.1, 0)));
 
   /* ============ BIẾN (EVENTS) ============ */
@@ -3656,24 +4109,54 @@ function renderSpriteInspector(root, item) {
   root.appendChild(del);
 }
 
+function nativeSize(it) {   // kích thước gốc của ảnh đầu tiên (idle/default)
+  const A = it.animations || {};
+  const order = (it.kind === 'sprite' ? ['idle', 'default'] : ['default']).concat(Object.keys(A));
+  for (const k of order) { const a = A[k], f = a && a.frames && a.frames[0]; if (f && f.img && f.img.naturalWidth) return { w: f.img.naturalWidth, h: f.img.naturalHeight }; }
+  const t = it.tex && it.tex.all; if (t && t.img && t.img.naturalWidth) return { w: t.img.naturalWidth, h: t.img.naturalHeight };
+  return null;
+}
+function applyUnified(it, recalc) {   // tuỳ chọn dự án: W/H = kích thước gốc ảnh × độ to/nhỏ %
+  if (!State.opts.unifiedSize || it.isText || (it.kind !== 'sprite' && it.kind !== 'block')) return;
+  const nat = nativeSize(it); if (!nat) return;
+  if (recalc || !(it.sizePct > 0)) it.sizePct = Math.max(1, Math.round(it.w / nat.w * 1000) / 10);
+  it.w = Math.max(4, nat.w * it.sizePct / 100); it.h = Math.max(4, nat.h * it.sizePct / 100);
+  if (it.kind === 'sprite' && it.hb && (!it.hitboxes || !it.hitboxes.length)) { it.hb.hw = it.w / 2; it.hb.hh = it.h / 2; }
+}
+function sizeSection(root, item, wh) {   // wh(): thêm lưới W/H cũ khi chưa gộp
+  root.appendChild(sectionHeader('Kích thước'));
+  const nat = State.opts.unifiedSize ? nativeSize(item) : null;
+  if (nat) {
+    applyUnified(item);
+    root.appendChild(row('Độ to/nhỏ (%)', numInput(item.sizePct, v => { item.sizePct = Math.max(1, Math.min(5000, v)); applyUnified(item); }, 5, 1)));
+    root.appendChild(el('div', 'ev-hint', 'Ảnh gốc ' + nat.w + '×' + nat.h + ' → đang ' + Math.round(item.w) + '×' + Math.round(item.h) + ' (100% = đúng kích thước ảnh).'));
+  } else {
+    wh();
+    if (State.opts.unifiedSize) root.appendChild(el('div', 'ev-hint', 'Chưa có ảnh nên giữ W/H. Có ảnh rồi sẽ tự chuyển sang độ to/nhỏ (%).'));
+  }
+}
 function renderBlockInspector(root, item) {
-  root.appendChild(el('div', 'ins-head', 'Khối'));
+  root.appendChild(el('div', 'ins-head', item.isText ? 'Text' : 'Khối'));
   root.appendChild(row('Tên', textInput(item.name, v => { item.name = v; renderLayers(); })));
   root.appendChild(row('X', numInput(Math.round(item.x), v => item.x = v, 1)));
   root.appendChild(row('Y', numInput(Math.round(item.y), v => item.y = v, 1)));
-  root.appendChild(sectionHeader('Kích thước'));
-  const sg = el('div', 'grid4');
-  sg.appendChild(row('W', numInput(item.w, v => item.w = Math.max(4, v), 1, 4)));
-  sg.appendChild(row('H', numInput(item.h, v => item.h = Math.max(4, v), 1, 4)));
-  root.appendChild(sg);
+  if (item.isText) { root.appendChild(sectionHeader('Kích thước')); root.appendChild(el('div', 'ev-hint', 'Hộp chữ tự vừa khít nội dung: ' + Math.round(item.w) + '×' + Math.round(item.h) + ' (đổi bằng cỡ chữ / font / số chữ mỗi dòng).')); }
+  else sizeSection(root, item, () => {
+    const sg = el('div', 'grid4');
+    sg.appendChild(row('W', numInput(item.w, v => item.w = Math.max(4, v), 1, 4)));
+    sg.appendChild(row('H', numInput(item.h, v => item.h = Math.max(4, v), 1, 4)));
+    root.appendChild(sg);
+  });
 
-  root.appendChild(sectionHeader('Hitbox'));
-  root.appendChild(hitboxButton(item));
+  if (!item.isText) { root.appendChild(sectionHeader('Hitbox'));
+  root.appendChild(hitboxButton(item)); }
 
   root.appendChild(sectionHeader('Thuộc tính'));
   root.appendChild(row('Rắn (đất/tường)', checkbox(item.solid,  v => item.solid  = v)));
   root.appendChild(row('Gây sát thương',  checkbox(item.hazard, v => item.hazard = v)));
+  root.appendChild(row('Sát thương khối gây ra', numInput(item.hazardDmg != null ? item.hazardDmg : 10, v => item.hazardDmg = Math.max(0, v), 1, 0)));
 
+  if (item.isText) renderTextSection(root, item); else {
   root.appendChild(sectionHeader('Animation (bầu trời, mây…)'));
   if (!item.animations) item.animations = { default: emptyAnim() };
   if (!item.animations.default) item.animations.default = emptyAnim();
@@ -3700,6 +4183,8 @@ function renderBlockInspector(root, item) {
   };
   root.appendChild(addCB);
 
+  }
+
   root.appendChild(sectionHeader('Animation Kỹ Thuật'));
   const tsum = item.techAnim && item.techAnim.steps && item.techAnim.steps.length
     ? (item.techAnim.steps.length + ' bước · ' + RT.techSchedule(item.techAnim, item).total.toFixed(2) + 's · ' + (item.techAnim.enabled ? 'đang bật' : 'đang tắt'))
@@ -3709,12 +4194,14 @@ function renderBlockInspector(root, item) {
   tbtn.onclick = () => openTechModal(item);
   root.appendChild(tbtn);
 
+  if (!item.isText) {
   root.appendChild(sectionHeader('Texture tĩnh'));
   const grid = el('div', 'anim-grid');
   ['all', 'top', 'bottom', 'left', 'right'].forEach(k => grid.appendChild(texSlot(item, k)));
   root.appendChild(grid);
+  }
 
-  const del = el('button', 'btn danger full', 'Xoá khối');
+  const del = el('button', 'btn danger full', item.isText ? 'Xoá text' : 'Xoá khối');
   del.onclick = () => deleteItem(item.id);
   root.appendChild(del);
 }
@@ -3722,24 +4209,239 @@ function renderBlockInspector(root, item) {
 /* ============================================================
    UI INSPECTOR
    ============================================================ */
+function keyLabel(k) {
+  const M = { ' ': 'Space', ArrowLeft: '◀', ArrowRight: '▶', ArrowUp: '▲', ArrowDown: '▼', Control: 'Ctrl', Escape: 'Esc', Backspace: '⌫' };
+  return M[k] || ((k && k.length === 1) ? k.toUpperCase() : (k || '?'));
+}
+const KB_ROWS = [
+  ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '='],
+  ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']'],
+  ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', "'"],
+  ['z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/'],
+  ['Shift', 'Control', 'Alt', ' ', 'Enter', 'Escape', 'Tab', 'Backspace'],
+  ['ArrowLeft', 'ArrowUp', 'ArrowDown', 'ArrowRight'],
+  ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12']
+];
+function openKeyPicker(cur, def, cb) {   // bàn phím ảo: chọn phím PC sẽ được ấn thật khi ấn nút
+  const old = document.getElementById('keyModal'); if (old) old.remove();
+  const m = el('div', 'modal show'); m.id = 'keyModal';
+  const box = el('div', 'modal-box'); box.style.maxWidth = '640px';
+  box.appendChild(el('h3', null, 'Chọn phím cho nút'));
+  box.appendChild(el('p', null, 'Bấm 1 phím trên bàn phím ảo. Trong game, ấn nút này sẽ ấn phím đó thật (thay hẳn chức năng cũ của nút). Hiện tại: ' + keyLabel(cur)));
+  const close = () => m.remove();
+  const choose = (k) => { close(); cb(k); };
+  const mkKey = (k, text) => {
+    const b = el('button', 'btn' + (k === cur ? ' primary' : ''), text || keyLabel(k));
+    b.style.minWidth = (k.length > 1 && k !== text) || k === ' ' ? '58px' : '38px';
+    b.style.padding = '10px 6px';
+    b.onclick = () => choose(k);
+    return b;
+  };
+  for (const r of KB_ROWS) {
+    const d = el('div'); d.style.cssText = 'display:flex;gap:4px;justify-content:center;flex-wrap:wrap;margin-bottom:4px;';
+    for (const k of r) d.appendChild(mkKey(k));
+    box.appendChild(d);
+  }
+  const sp = el('div'); sp.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px;';
+  sp.appendChild(mkKey('Fire', 'Fire (nút bắn)'));
+  const ci = el('input', 'inp'); ci.type = 'text'; ci.placeholder = 'Tên phím riêng (vd B1)'; ci.style.maxWidth = '170px';
+  const cok = el('button', 'btn accent', 'Dùng tên này');
+  cok.onclick = () => { const v = ci.value.trim(); if (v) choose(v); };
+  sp.appendChild(ci); sp.appendChild(cok);
+  box.appendChild(sp);
+  const act = el('div', 'modal-actions');
+  const bd = el('button', 'btn', 'Mặc định (' + keyLabel(def) + ')'); bd.onclick = () => choose(def);
+  const bc = el('button', 'btn', 'Đóng'); bc.onclick = close;
+  act.appendChild(bd); act.appendChild(bc); box.appendChild(act);
+  m.appendChild(box);
+  m.onclick = (e) => { if (e.target === m) close(); };
+  document.body.appendChild(m);
+}
+async function importUIBtnImg(b, st) {
+  const files = await pickFiles({ accept: 'image/*' });
+  if (!files.length) return;
+  const url = await readAsDataURL(files[0]);
+  const img = url ? await loadImage(url) : null;
+  if (!img) { toast('Không tải được ảnh', 'err'); return; }
+  if (!b.imgs) b.imgs = { up: null, down: null };
+  b.imgs[st] = { url, img };
+  renderInspector(); scheduleSave(); toast('Đã import ảnh nút', 'ok');
+}
+function uiImgRow(b, st, label) {
+  const r = el('div', 'row');
+  r.appendChild(el('span', null, label));
+  const e = b.imgs && b.imgs[st];
+  const pv = el('div', 'anim-prev'); pv.style.cssText += 'flex:0 0 44px;height:32px;';
+  if (e && e.url) { const im = el('img'); im.src = e.url; pv.appendChild(im); }
+  r.appendChild(pv);
+  const imp = el('button', 'btn-mini', e && e.url ? 'Đổi ảnh' : 'Import ảnh');
+  imp.onclick = () => importUIBtnImg(b, st);
+  r.appendChild(imp);
+  if (e && e.url) {
+    const del = el('button', 'btn-mini danger', 'Xoá');
+    del.onclick = () => { b.imgs[st] = null; renderInspector(); scheduleSave(); };
+    r.appendChild(del);
+  }
+  return r;
+}
+function uiBtnEditor(root, b, title, defKey, custom) {   // form chung cho nút chính và nút tùy chỉnh
+  root.appendChild(sectionHeader(title));
+  root.appendChild(row('Hiện nút', checkbox(b.show !== false, v => b.show = v)));
+  if (custom) root.appendChild(row('Nhãn', textInput(b.label, v => b.label = v)));
+  const kb = el('button', 'btn', 'Phím: ' + keyLabel(b.key)); kb.style.flex = '1';
+  kb.onclick = () => openKeyPicker(b.key, defKey, k => { b.key = k; renderInspector(); scheduleSave(); });
+  root.appendChild(row('Phím PC', kb));
+  const g = el('div', 'grid4'); g.style.gridTemplateColumns = 'minmax(0,1fr) minmax(0,1fr)';
+  g.appendChild(row('X', numInput(b.x, v => b.x = v, 2)));
+  g.appendChild(row('Y', numInput(b.y, v => b.y = v, 2)));
+  g.appendChild(row('W', numInput(b.w, v => b.w = Math.max(16, v), 2, 16)));
+  g.appendChild(row('H', numInput(b.h, v => b.h = Math.max(16, v), 2, 16)));
+  root.appendChild(g);
+  root.appendChild(row('Hình dạng', selectInput(b.shape, [['circle', 'Tròn / Elip'], ['rect', 'Chữ nhật'], ['round', 'Chữ nhật bo góc']], v => b.shape = v)));
+  root.appendChild(uiImgRow(b, 'up', 'Chưa ấn'));
+  root.appendChild(uiImgRow(b, 'down', 'Đang ấn'));
+}
+function serializeUI(ui) { return JSON.parse(JSON.stringify(ui, (k, v) => k === 'img' ? undefined : v)); }
+
+function camItem() {   // "vật thể" giả đại diện cho camera để dùng lại cửa sổ Animation Kỹ Thuật
+  if (!State._camItem) {
+    const o = { kind: 'camera', name: 'Camera', x: VW / 2, y: VH / 2, w: VW, h: VH, animations: {} };
+    Object.defineProperty(o, 'techAnim', { get: () => State.camAnim, set: v => { State.camAnim = v; }, enumerable: false });
+    State._camItem = o;
+  }
+  return State._camItem;
+}
+function newCamAnim() { const a = newTechAnim(); a.fadeColor = '#000000'; return a; }
+function sanitizeCam(t) {
+  const o = sanitizeTech(t); if (!o) return null;
+  if (o.trigger.type === 'touch') o.trigger.type = 'start';
+  if (!o.fadeColor) o.fadeColor = '#000000';
+  return o;
+}
+function renderCamInspector(root) {
+  root.appendChild(el('div', 'ins-head', 'Camera'));
+  const ta = State.camAnim;
+  const sum = ta && ta.steps && ta.steps.length
+    ? (ta.steps.length + ' bước · ' + RT.techSchedule(ta, null).total.toFixed(2) + 's · ' + (ta.enabled ? 'đang bật' : 'đang tắt'))
+    : 'Chưa có animation camera.';
+  root.appendChild(el('div', 'ev-hint', sum));
+  const b = el('button', 'btn accent full', 'Mở Animation Camera');
+  b.onclick = () => { if (!State.camAnim) { State.camAnim = newCamAnim(); scheduleSave(); } openTechModal(camItem()); };
+  root.appendChild(b);
+  root.appendChild(el('div', 'ev-hint', 'Camera chỉ có 1 chuỗi duy nhất: phóng to/thu nhỏ, xoay, dời vị trí, rung, fade màn hình, viền điện ảnh; hành động: bật/tắt bám NV, đổi NV bám, độ mượt bám, giới hạn vùng, tín hiệu, âm thanh, biến… Nút điều khiển (UI) luôn đứng yên.'));
+  if (ta) {
+    const d = el('button', 'btn danger full', 'Xoá animation camera');
+    d.style.marginTop = '8px';
+    d.onclick = () => { if (confirm('Xoá toàn bộ animation camera?')) { State.camAnim = null; renderInspector(); scheduleSave(); } };
+    root.appendChild(d);
+  }
+}
+
+async function mediaAddFiles(files, getM, setM) {
+  files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const frames = [];
+  for (const f of files) { const url = await readAsDataURL(f.blob || f); const img = url ? await loadImage(url) : null; if (img) frames.push({ url, img }); }
+  if (!frames.length) { toast('Không nạp được ảnh nào', 'err'); return; }
+  const cur = getM() || { frames: [], fps: 8, loop: true };
+  cur.frames = cur.frames.concat(frames); setM(cur);
+  renderInspector(); scheduleSave(); toast('Đã thêm ' + frames.length + ' ảnh', 'ok');
+}
+function mediaEditor(root, label, getM, setM) {   // 1 ảnh = ảnh tĩnh, nhiều ảnh = animation (FPS, lặp)
+  const m = getM();
+  const r = el('div', 'row'); r.appendChild(el('span', null, label));
+  const pv = el('div', 'anim-prev'); pv.style.cssText += 'flex:0 0 44px;height:32px;';
+  if (m && m.frames[0] && m.frames[0].url) { const im = el('img'); im.src = m.frames[0].url; pv.appendChild(im); }
+  r.appendChild(pv);
+  const imp = el('button', 'btn-mini', m ? 'Thêm ảnh' : 'Import ảnh');
+  imp.onclick = async () => { const f = await pickFiles({ accept: 'image/*', multiple: true }); if (f.length) mediaAddFiles(f, getM, setM); };
+  r.appendChild(imp);
+  const zp = el('button', 'btn-mini', 'ZIP');
+  zp.onclick = async () => {
+    const f = await pickFiles({ accept: '.zip,application/zip,*/*' }); if (!f.length) return;
+    try { const fl = await unzipImages(f[0]); if (!fl.length) { toast('ZIP không có ảnh', 'err'); return; } mediaAddFiles(fl, getM, setM); }
+    catch (e) { toast('ZIP lỗi: ' + ((e && e.message) || e), 'err', 4000); }
+  };
+  r.appendChild(zp);
+  if (m) { const del = el('button', 'btn-mini danger', 'Xoá'); del.onclick = () => { setM(null); renderInspector(); scheduleSave(); }; r.appendChild(del); }
+  root.appendChild(r);
+  if (m && m.frames.length > 1) {
+    root.appendChild(row('  ' + m.frames.length + ' ảnh · FPS', numInput(m.fps, v => m.fps = Math.max(0.1, Math.min(60, v)), 1, 0.1)));
+    root.appendChild(row('  Lặp lại', checkbox(m.loop !== false, v => m.loop = v)));
+  }
+}
+function scrBtnDefault(act, label, x, y) { return { id: uid(), type: 'button', x, y, w: 150, h: 46, shape: 'round', label, action: act, size: 18, color: '#ffffff', fontId: '', imgs: { up: null, down: null } }; }
+function renderScreenInspector(root, k) {
+  const scr = State.ui.screens[k], isOver = k === 'over';
+  root.appendChild(sectionHeader(isOver ? 'Màn hình Game Over' : 'Màn hình chờ (Menu)'));
+  root.appendChild(row('Bật màn hình này', checkbox(scr.enabled, v => {
+    scr.enabled = v;
+    if (v && !scr.objects.length) {
+      if (isOver) { scr.objects.push(scrBtnDefault('restart', 'Làm lại', VW / 2 - 90, VH / 2 + 60), scrBtnDefault('menu', 'Về Menu', VW / 2 + 90, VH / 2 + 60)); }
+      else scr.objects.push(scrBtnDefault('start', 'Bắt đầu', VW / 2, VH / 2 + 40));
+    }
+    renderInspector();
+  })));
+  root.appendChild(el('div', 'ev-hint', isOver ? 'Bật: khi nhân vật chính chết, sau vài giây hiện màn hình này (game dừng lại ở cảnh cuối).' : 'Bật: game mở ra màn hình này trước; bấm nút "Vào game" mới bắt đầu chạy (nhạc nền cũng bắt đầu lúc đó).'));
+  if (isOver) root.appendChild(row('Hiện sau khi chết (giây)', numInput(scr.delay, v => scr.delay = Math.max(0, Math.min(30, v)), 0.5, 0)));
+  mediaEditor(root, 'Background', () => scr.bg, m => scr.bg = m);
+  root.appendChild(el('div', 'ev-hint', 'Background phủ kín màn hình (giữ tỉ lệ ảnh, cắt phần thừa). 1 ảnh = ảnh tĩnh; nhiều ảnh = animation (chỉnh FPS).'));
+  root.appendChild(sectionHeader('Nút & vật thể (' + scr.objects.length + ') — kéo trên màn hình để dời'));
+  scr.objects.forEach((o, i) => {
+    const sel = State.uiSelected && State.uiSelected.kind === 'scr' && State.uiSelected.key === o.id;
+    const card = el('div'); card.style.cssText = 'background:#0d1017;border:1px solid ' + (sel ? '#ffb86b' : '#262d3f') + ';padding:6px;margin-bottom:6px;';
+    const hd = el('button', 'btn-mini', (o.type === 'button' ? 'Nút: ' + (o.label || '') : 'Ảnh / vật thể ' + (i + 1)) + (sel ? '  ●' : '')); hd.style.cssText += 'width:100%;margin-bottom:4px;text-align:left;';
+    hd.onclick = () => { State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; renderInspector(); };
+    card.appendChild(hd);
+    if (o.type === 'button') {
+      card.appendChild(row('Nhãn', textInput(o.label, v => o.label = v)));
+      card.appendChild(row('Khi bấm', selectInput(o.action, isOver ? [['restart', 'Làm lại'], ['menu', 'Về Menu chính']] : [['start', 'Vào game']], v => o.action = v)));
+      card.appendChild(row('Hình dạng', selectInput(o.shape, [['circle', 'Tròn / Elip'], ['rect', 'Chữ nhật'], ['round', 'Chữ nhật bo góc']], v => o.shape = v)));
+      card.appendChild(row('Cỡ chữ nhãn', numInput(o.size, v => o.size = Math.max(6, Math.min(120, v)), 1, 6)));
+      card.appendChild(row('Màu chữ nhãn', colorInput(o.color, v => o.color = v)));
+      fontPicker(card, 'Font nhãn', () => o.fontId, id => { o.fontId = id; renderInspector(); });
+    }
+    const g = el('div', 'grid4'); g.style.gridTemplateColumns = 'minmax(0,1fr) minmax(0,1fr)';
+    g.appendChild(row('X', numInput(Math.round(o.x), v => o.x = v, 2)));
+    g.appendChild(row('Y', numInput(Math.round(o.y), v => o.y = v, 2)));
+    g.appendChild(row('W', numInput(Math.round(o.w), v => o.w = Math.max(8, v), 2, 8)));
+    g.appendChild(row('H', numInput(Math.round(o.h), v => o.h = Math.max(8, v), 2, 8)));
+    card.appendChild(g);
+    if (o.type === 'button') {
+      mediaEditor(card, 'Chưa ấn', () => o.imgs.up, m => o.imgs.up = m);
+      mediaEditor(card, 'Đang ấn', () => o.imgs.down, m => o.imgs.down = m);
+    } else mediaEditor(card, 'Ảnh / Animation', () => o.media, m => o.media = m);
+    const bx = el('div'); bx.style.cssText = 'display:flex;gap:6px;margin-top:4px;';
+    const mv = (d) => { const j = i + d; if (j < 0 || j >= scr.objects.length) return; const t = scr.objects[i]; scr.objects[i] = scr.objects[j]; scr.objects[j] = t; renderInspector(); scheduleSave(); };
+    const up = el('button', 'btn-mini', 'Lên lớp trên'); up.style.flex = '1'; up.onclick = () => mv(1);
+    const dn = el('button', 'btn-mini', 'Xuống lớp dưới'); dn.style.flex = '1'; dn.onclick = () => mv(-1);
+    const del = el('button', 'btn-mini danger', 'Xoá'); del.style.flex = '1'; del.onclick = () => { scr.objects.splice(i, 1); State.uiSelected = null; renderInspector(); scheduleSave(); };
+    bx.appendChild(up); bx.appendChild(dn); bx.appendChild(del); card.appendChild(bx);
+    root.appendChild(card);
+  });
+  const addB = el('button', 'btn accent full', '＋ Thêm nút');
+  addB.onclick = () => { const o = scrBtnDefault(isOver ? 'restart' : 'start', 'Nút', VW / 2, VH / 2); scr.objects.push(o); State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; renderInspector(); scheduleSave(); };
+  root.appendChild(addB);
+  const addI = el('button', 'btn full', '＋ Thêm ảnh / vật thể'); addI.style.marginTop = '6px';
+  addI.onclick = () => { const o = { id: uid(), type: 'image', x: VW / 2, y: VH / 2 - 60, w: 160, h: 80, media: null }; scr.objects.push(o); State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; renderInspector(); scheduleSave(); };
+  root.appendChild(addI);
+  const rs = el('button', 'btn danger full', '↺ Reset màn hình này'); rs.style.marginTop = '6px';
+  rs.onclick = () => { if (!confirm('Xoá hết nội dung màn hình này?')) return; State.ui.screens[k] = RT.defaultScreens()[k]; State.uiSelected = null; renderInspector(); scheduleSave(); };
+  root.appendChild(rs);
+}
 function renderUIInspector(root) {
   const ui = State.ui;
   root.appendChild(el('div', 'ins-head', 'Giao diện'));
+  root.appendChild(row('Màn hình', selectInput(State.uiScreen || 'hud', [['hud', 'Điều khiển (HUD)'], ['menu', 'Màn hình chờ (Menu)'], ['over', 'Game Over']], v => { State.uiScreen = v; State.uiSelected = null; renderInspector(); })));
+  if (State.uiScreen && State.uiScreen !== 'hud') { renderScreenInspector(root, State.uiScreen); return; }
   root.appendChild(sectionHeader('Điều khiển'));
   root.appendChild(row('Kiểu', selectInput(ui.mode, [
     ['arrows', 'Nút mũi tên'], ['joystick', 'Joystick']
   ], v => { ui.mode = v; renderInspector(); })));
 
-  if (ui.mode === 'arrows') {
-    for (const [key, label] of [['left','Nút ◀'],['right','Nút ▶'],['jump','Nút ▲'],['fire','Nút Bắn']]) {
-      root.appendChild(sectionHeader(label));
-      const g = el('div', 'grid4');
-      g.appendChild(row('X', numInput(ui.layout[key].x, v => ui.layout[key].x = v, 2)));
-      g.appendChild(row('Y', numInput(ui.layout[key].y, v => ui.layout[key].y = v, 2)));
-      g.appendChild(row('R', numInput(ui.layout[key].r, v => ui.layout[key].r = Math.max(10, v), 1, 10)));
-      root.appendChild(g);
-    }
-  } else {
+  const MAINS = ui.mode === 'arrows'
+    ? [['left', 'Nút ◀'], ['right', 'Nút ▶'], ['jump', 'Nút ▲'], ['down', 'Nút ▼'], ['fire', 'Nút Bắn']]
+    : [['jump', 'Nút nhảy'], ['down', 'Nút ▼'], ['fire', 'Nút bắn']];
+  if (ui.mode === 'joystick') {
     root.appendChild(sectionHeader('Joystick base'));
     const g1 = el('div', 'grid4');
     g1.appendChild(row('X', numInput(ui.layout.joyBase.x, v => ui.layout.joyBase.x = v, 2)));
@@ -3750,32 +4452,14 @@ function renderUIInspector(root) {
     const g2 = el('div', 'grid4');
     g2.appendChild(row('R', numInput(ui.layout.joyKnob.r, v => ui.layout.joyKnob.r = Math.max(8, v), 1, 8)));
     root.appendChild(g2);
-    root.appendChild(sectionHeader('Nút nhảy'));
-    const g3 = el('div', 'grid4');
-    g3.appendChild(row('X', numInput(ui.layout.jump.x, v => ui.layout.jump.x = v, 2)));
-    g3.appendChild(row('Y', numInput(ui.layout.jump.y, v => ui.layout.jump.y = v, 2)));
-    g3.appendChild(row('R', numInput(ui.layout.jump.r, v => ui.layout.jump.r = Math.max(10, v), 1, 10)));
-    root.appendChild(g3);
-    root.appendChild(sectionHeader('Nút bắn'));
-    const g4 = el('div', 'grid4');
-    g4.appendChild(row('X', numInput(ui.layout.fire.x, v => ui.layout.fire.x = v, 2)));
-    g4.appendChild(row('Y', numInput(ui.layout.fire.y, v => ui.layout.fire.y = v, 2)));
-    g4.appendChild(row('R', numInput(ui.layout.fire.r, v => ui.layout.fire.r = Math.max(10, v), 1, 10)));
-    root.appendChild(g4);
   }
+  for (const [key, label] of MAINS) uiBtnEditor(root, ui.layout[key], label, RT.UI_MAIN_DEF[key].key, false);
 
   root.appendChild(sectionHeader('Nút tùy chỉnh'));
   (ui.buttons || []).forEach((b, i) => {
     const item = el('div');
-    item.style.cssText = 'background:#0d1017;border:1px solid #262d3f;border-radius:8px;padding:6px;margin-bottom:6px;';
-    item.appendChild(row('Nhãn', textInput(b.label, v => b.label = v)));
-    item.appendChild(row('Phím', textInput(b.key, v => b.key = v)));
-    const g = el('div', 'grid4');
-    g.appendChild(row('X', numInput(b.x, v => b.x = v, 2)));
-    g.appendChild(row('Y', numInput(b.y, v => b.y = v, 2)));
-    g.appendChild(row('W', numInput(b.w, v => b.w = Math.max(20, v), 2, 20)));
-    g.appendChild(row('H', numInput(b.h, v => b.h = Math.max(16, v), 2, 16)));
-    item.appendChild(g);
+    item.style.cssText = 'background:#0d1017;border:1px solid #262d3f;padding:6px;margin-bottom:6px;';
+    uiBtnEditor(item, b, 'Nút ' + (i + 1), 'Fire', true);
     const del = el('button', 'btn-mini danger', 'Xoá');
     del.style.width = '100%'; del.style.padding = '6px';
     del.onclick = () => { ui.buttons.splice(i, 1); renderInspector(); scheduleSave(); };
@@ -3785,24 +4469,13 @@ function renderUIInspector(root) {
   const addB = el('button', 'btn accent full', '＋ Thêm nút tùy chỉnh');
   addB.style.marginTop = '6px';
   addB.onclick = () => {
-    ui.buttons.push({ id: uid(), label: 'Nút', key: 'Fire', x: VW/2, y: 60, w: 80, h: 40 });
+    ui.buttons.push({ id: uid(), label: 'Nút', key: 'Fire', x: VW/2, y: 60, w: 80, h: 40, shape: 'round', show: true, imgs: { up: null, down: null } });
     renderInspector(); scheduleSave();
   };
   root.appendChild(addB);
 
-  root.appendChild(sectionHeader('Main Menu'));
-  root.appendChild(row('Bật main menu', checkbox(ui.mainMenu.enabled, v => {
-    ui.mainMenu.enabled = v; renderInspector();
-  })));
-  if (ui.mainMenu.enabled) {
-    root.appendChild(row('Tiêu đề', textInput(ui.mainMenu.title, v => ui.mainMenu.title = v)));
-    root.appendChild(row('Phụ đề',  textInput(ui.mainMenu.subtitle, v => ui.mainMenu.subtitle = v)));
-    root.appendChild(row('Màu nền',  colorInput(ui.mainMenu.bg, v => ui.mainMenu.bg = v)));
-    root.appendChild(row('Màu tiêu đề', colorInput(ui.mainMenu.titleColor, v => ui.mainMenu.titleColor = v)));
-    root.appendChild(row('Màu phụ đề', colorInput(ui.mainMenu.subColor, v => ui.mainMenu.subColor = v)));
-  }
   const reset = el('button', 'btn danger full', '↺ Reset UI về mặc định');
-  reset.onclick = () => { State.ui = RT.defaultUI(); renderInspector(); scheduleSave(); };
+  reset.onclick = () => { const sc = State.ui.screens; State.ui = RT.defaultUI(); State.ui.screens = sc; renderInspector(); scheduleSave(); };   // giữ nguyên Menu / Game Over
   root.appendChild(reset);
 }
 
@@ -3820,6 +4493,141 @@ function addBot() {
   State.items.push(b); State.selectedId = b.id; State.tab = 'scene';
   document.getElementById('btnUI').classList.remove('on');
   refreshAll(); scheduleSave(); toast('Đã thêm bot', 'ok');
+}
+const fontLoaded = new Map();   // id -> url đã nạp vào document.fonts
+function loadFontFace(f) {
+  if (!f || !f.url || fontLoaded.get(f.id) === f.url) return Promise.resolve();
+  fontLoaded.set(f.id, f.url);
+  try {
+    const ff = new FontFace('mnhr_' + f.id, 'url("' + f.url + '")');
+    return ff.load().then(() => { document.fonts.add(ff); refreshTextSizes(); }).catch(() => { fontLoaded.delete(f.id); toast('Không nạp được font ' + f.name, 'err', 3500); });
+  } catch (e) { fontLoaded.delete(f.id); return Promise.resolve(); }
+}
+async function importFont(cb) {   // import font .ttf / .otf vào thư viện font của dự án
+  const files = await pickFiles({ accept: '.ttf,.otf,font/ttf,font/otf' });
+  if (!files.length) return;
+  const nm = files[0].name, ext = /\.otf$/i.test(nm) ? 'otf' : (/\.ttf$/i.test(nm) ? 'ttf' : '');
+  if (!ext) { toast('Chỉ nhận font .ttf hoặc .otf', 'err', 3500); return; }
+  const url = await readAsDataURL(files[0]);
+  if (!url) { toast('Không đọc được font', 'err'); return; }
+  const f = { id: uid(), name: nm.replace(/\.[^.]+$/, ''), ext, url };
+  State.fonts.push(f);
+  await loadFontFace(f);
+  if (cb) cb(f);
+  renderInspector(); scheduleSave(); toast('Đã import font ' + f.name, 'ok');
+}
+function fontOptions() { return [['', 'Mặc định (hệ thống)']].concat(State.fonts.map(f => [f.id, f.name])); }
+function fontPicker(root, label, getId, setId) {   // chọn font + import + xoá (dùng chung cho Text và số HP)
+  root.appendChild(row(label, selectInput(getId() || '', fontOptions(), v => { setId(v); scheduleSave(); })));
+  const bx = el('div'); bx.style.cssText = 'display:flex;gap:6px;margin:2px 0 6px;';
+  const imp = el('button', 'btn-mini', 'Import font (.ttf/.otf)'); imp.style.flex = '1';
+  imp.onclick = () => importFont(f => setId(f.id));
+  bx.appendChild(imp);
+  if (getId() && State.fonts.some(f => f.id === getId())) {
+    const del = el('button', 'btn-mini danger', 'Xoá font này');
+    del.onclick = () => {
+      const id = getId(); if (!confirm('Xoá font này khỏi dự án? Mọi chỗ đang dùng sẽ về font mặc định.')) return;
+      State.fonts = State.fonts.filter(f => f.id !== id);
+      for (const it of State.items) { if (it.txt && it.txt.fontId === id) it.txt.fontId = ''; if (it.hpBar && it.hpBar.fontId === id) it.hpBar.fontId = ''; }
+      refreshTextSizes(); renderInspector(); scheduleSave();
+    };
+    bx.appendChild(del);
+  }
+  root.appendChild(bx);
+}
+let _scratch = null;
+function refreshTextSize(it) {   // hộp chữ = vừa khít nội dung (dùng cho va chạm / chọn / Animation Kỹ Thuật)
+  if (!it || !it.isText) return;
+  _scratch = _scratch || document.createElement('canvas').getContext('2d');
+  const L = RT.textLayout(_scratch, it);
+  it.w = Math.max(4, Math.ceil(L.w)); it.h = Math.max(4, Math.ceil(L.h));
+}
+function refreshTextSizes() { for (const it of State.items) if (it.isText) refreshTextSize(it); }
+function sanitizeTxt(t) {
+  t = t || {};
+  return {
+    content: t.content == null ? 'Văn bản' : String(t.content).slice(0, 5000),
+    fontId: t.fontId ? String(t.fontId) : '',
+    size: Math.max(4, Math.min(400, +t.size || 24)),
+    color: /^#[0-9a-f]{6}$/i.test(t.color || '') ? t.color : '#ffffff',
+    align: ['left', 'center', 'right'].indexOf(t.align) >= 0 ? t.align : 'center',
+    lineChars: Math.max(0, Math.min(500, Math.round(+t.lineChars || 0))),
+    speed: Math.max(0, Math.min(500, +t.speed || 0))
+  };
+}
+function sanitizeHpBar(h) {
+  const legacy = (h == null);   // NV/Bot cũ chưa có cấu hình: giữ kiểu tự đổi màu xanh/cam/đỏ như trước
+  h = h || {};
+  const col = (v, d) => /^#[0-9a-f]{6}$/i.test(v || '') ? v : d;
+  return {
+    x: isFinite(+h.x) && h.x != null ? +h.x : null, y: isFinite(+h.y) && h.y != null ? +h.y : null,
+    w: Math.max(4, Math.min(2000, +h.w || 52)), h: Math.max(2, Math.min(500, +h.h || 6)),
+    auto: legacy ? true : !!h.auto, color: col(h.color, '#3ddc84'), lost: col(h.lost, '#2a1420'),
+    numPos: ['center', 'right', 'left'].indexOf(h.numPos) >= 0 ? h.numPos : 'none',
+    gap: Math.max(0, Math.min(500, h.gap == null ? 6 : (+h.gap || 0))), fontId: h.fontId ? String(h.fontId) : '',
+    size: Math.max(4, Math.min(200, +h.size || 12)), numColor: col(h.numColor, '#ffffff'),
+    fmt: h.fmt == null ? '{cur}/{max}' : String(h.fmt).slice(0, 80)
+  };
+}
+function renderHpBarSection(root, item) {   // thanh máu: màu, kích thước, vị trí cố định, số HP
+  if (item.hpMode === 'default') { root.appendChild(el('div', 'ev-hint', 'Chọn "Thanh HP trên đầu" hoặc "cố định tại 1 điểm" để chỉnh thanh máu.')); return; }
+  const c = item.hpBar = sanitizeHpBar(item.hpBar);
+  root.appendChild(sectionHeader('Thanh máu'));
+  if (item.hpMode === 'fixed') {
+    const g = el('div', 'grid4');
+    g.appendChild(row('X', numInput(Math.round(c.x != null ? c.x : item.x), v => c.x = v, 1)));
+    g.appendChild(row('Y', numInput(Math.round(c.y != null ? c.y : item.y - item.h / 2 - 40), v => c.y = v, 1)));
+    root.appendChild(g);
+    root.appendChild(el('div', 'ev-hint', 'Vị trí trong thế giới game (không đi theo nhân vật). Chọn NV/Bot này rồi kéo thanh máu trên màn hình cũng được.'));
+  }
+  const sg = el('div', 'grid4');
+  sg.appendChild(row('Dài', numInput(c.w, v => c.w = Math.max(4, Math.min(2000, v)), 1, 4)));
+  sg.appendChild(row('Rộng', numInput(c.h, v => c.h = Math.max(2, Math.min(500, v)), 1, 2)));
+  root.appendChild(sg);
+  const ckAuto = checkbox(c.auto, v => { c.auto = v; });
+  root.appendChild(row('Màu phần máu còn lại', colorInput(c.color, v => { c.color = v; c.auto = false; ckAuto.querySelector('input').checked = false; })));
+  root.appendChild(row('Màu phần máu đã mất', colorInput(c.lost, v => c.lost = v)));
+  root.appendChild(row('Tự đổi màu theo % máu (xanh/cam/đỏ)', ckAuto));
+  root.appendChild(el('div', 'ev-hint', 'Chọn màu "còn lại" thì tự tắt chế độ tự đổi màu. Bật lại ô trên nếu muốn thanh máu đổi xanh → cam → đỏ khi thấp máu.'));
+  root.appendChild(sectionHeader('Hiện số HP'));
+  root.appendChild(row('Vị trí số', selectInput(c.numPos, [['none', 'Không hiện'], ['center', 'Giữa thanh máu'], ['right', 'Bên phải thanh máu'], ['left', 'Bên trái thanh máu']], v => { c.numPos = v; renderInspector(); })));
+  if (c.numPos !== 'none') {
+    root.appendChild(row('Cách hiển thị', textInput(c.fmt, v => c.fmt = v.slice(0, 80))));
+    root.appendChild(el('div', 'ev-hint', 'Dùng {cur} = HP còn lại, {max} = HP tối đa, {pct} = %. Ví dụ: {cur}/{max} → 50/92 · HP {cur} · {pct}%'));
+    if (c.numPos !== 'center') root.appendChild(row('Khoảng cách (px)', numInput(c.gap, v => c.gap = Math.max(0, Math.min(500, v)), 1, 0)));
+    root.appendChild(row('Cỡ chữ (px)', numInput(c.size, v => c.size = Math.max(4, Math.min(200, v)), 1, 4)));
+    root.appendChild(row('Màu số', colorInput(c.numColor, v => c.numColor = v)));
+    fontPicker(root, 'Font số HP', () => c.fontId, id => { c.fontId = id; renderInspector(); });
+  }
+}
+function addText() {
+  const n = State.items.filter(i => i.isText).length + 1;
+  const b = makeBlock({ name: 'Text ' + n, isText: true, txt: sanitizeTxt({}), solid: false, y: VH / 2 });
+  refreshTextSize(b);
+  State.items.push(b); State.selectedId = b.id; State.tab = 'scene';
+  document.getElementById('btnUI').classList.remove('on');
+  refreshAll(); scheduleSave(); toast('Đã thêm text', 'ok');
+}
+function renderTextSection(root, item) {
+  const t = item.txt = sanitizeTxt(item.txt);
+  root.appendChild(sectionHeader('Nội dung chữ'));
+  const ta = el('textarea', 'inp'); ta.rows = 3; ta.value = t.content; ta.style.cssText += 'width:100%;resize:vertical;';
+  ta.oninput = () => { t.content = ta.value; refreshTextSize(item); hint.textContent = sizeTxt(); scheduleSave(); };
+  root.appendChild(ta);
+  const sizeTxt = () => 'Hộp chữ (tự vừa khít): ' + Math.round(item.w) + '×' + Math.round(item.h);
+  const hint = el('div', 'ev-hint', sizeTxt());
+  const upd = (fn) => (v) => { fn(v); refreshTextSize(item); hint.textContent = sizeTxt(); };
+  fontPicker(root, 'Font', () => t.fontId, id => { t.fontId = id; refreshTextSize(item); renderInspector(); });
+  root.appendChild(row('Cỡ chữ (px)', numInput(t.size, upd(v => t.size = Math.max(4, Math.min(400, v))), 1, 4)));
+  root.appendChild(row('Màu chữ', colorInput(t.color, v => { t.color = v; })));
+  root.appendChild(row('Căn lề', selectInput(t.align, [['left', 'Trái'], ['center', 'Giữa'], ['right', 'Phải']], v => { t.align = v; })));
+  root.appendChild(row('Số chữ tối đa / dòng', numInput(t.lineChars, upd(v => t.lineChars = Math.max(0, Math.min(500, Math.round(v)))), 1, 0)));
+  root.appendChild(el('div', 'ev-hint', '0 = không tự xuống dòng (vẫn xuống dòng khi bạn gõ Enter). Chữ dài sẽ ngắt ở dấu cách gần nhất.'));
+  root.appendChild(row('Chạy chữ (chữ/giây)', numInput(t.speed, v => t.speed = Math.max(0, Math.min(500, v)), 1, 0)));
+  root.appendChild(el('div', 'ev-hint', '0 = hiện hết chữ ngay. >0 = chữ hiện dần từ lúc bấm Chạy game.'));
+  const pv = el('button', 'btn full', '▶ Xem thử chạy chữ'); pv.onclick = () => { item._twT = 0; };
+  root.appendChild(pv);
+  root.appendChild(hint);
 }
 function addBlock() {
   const b = makeBlock({});
@@ -3845,7 +4653,20 @@ function refreshAll() { renderLayers(); renderInspector(); }
 /* ============================================================
    PLAY / STOP
    ============================================================ */
-function play() {
+const SNAP_KEYS = ['x', 'y', 'w', 'h', 'control', 'noPush', 'camera', 'botRange', 'botPatrol', 'speed', 'jumpPower', 'gravity', 'hp', 'maxHp', 'hpMode', 'iframe', 'solid', 'hazard', 'hazardDmg', 'sizePct'];
+function snapProps(it) {   // chụp thuộc tính lúc thiết kế (hành động "Đổi thuộc tính" sẽ làm đổi chúng khi chạy game)
+  const o = { f: {}, ai: JSON.parse(JSON.stringify(it.ai || {})), shoot: it.shoot ? JSON.parse(JSON.stringify(it.shoot)) : null, hb: it.hb ? Object.assign({}, it.hb) : null };
+  for (const k of SNAP_KEYS) if (k in it) o.f[k] = it[k];
+  return o;
+}
+function applySnap(it, o) {
+  Object.assign(it, o.f);
+  if (o.hb && it.hb) Object.assign(it.hb, o.hb);
+  for (const g of ['ai', 'shoot']) if (o[g] && it[g]) { for (const k of Object.keys(it[g])) delete it[g][k]; Object.assign(it[g], JSON.parse(JSON.stringify(o[g]))); }
+}
+function restoreProps(it) { if (it._propSnap) { applySnap(it, it._propSnap); it._propSnap = null; } }
+function play(opts) {
+  const W = opts && opts.watch ? opts.watch : null;   // chế độ xem game từ Animation Kỹ Thuật
   for (const it of State.items) {
     if (it.kind === 'sprite') {
       it.hp = it.maxHp;
@@ -3872,9 +4693,12 @@ function play() {
       it._spawnX = it.x; it._spawnY = it.y;
     } else if (it.kind === 'block') {
       it._animFrame = 0; it._animTime = 0; it._dead = false;
+      if (it.isText) it._twT = 0;
       it._solid0 = it.solid; it._hazard0 = it.hazard; it._xf = null; it._ta = null; it._hidden = false; it._customAnim = null;
     }
   }
+  for (const it of State.items) { applyUnified(it); it._propSnap = snapProps(it); }
+  State._propTweens = [];
   State.keys = {};
   State.vars = RT.initVars(State.varDefs);
   State.pointerToBtn.clear();
@@ -3884,11 +4708,15 @@ function play() {
   State.floatingTexts = [];
   State.shakeScreen = { intensity: 0, timeLeft: 0, duration: 0.001 };
   State.camera = { x: VW/2, y: VH/2 };
-  State.showMenu = !!(State.ui.mainMenu && State.ui.mainMenu.enabled);
+  State._camR = null; State._camFx = null; State._pfx = null; State._camFollow = true; State._camK = 1; State._camBounds = null;
   if (State.bgmCtl) State.bgmCtl.stopAll();
   State._bgmDead = false;
   State.bgmCtl = RT.createBGM(State.music.tracks);
-  State.bgmCtl.trigger(State.showMenu ? 'menu' : 'start');
+  State.watch = W ? { id: W.id } : null; State._watchBack = W; State.watchPan = null;
+  State.screen = (W || (opts && opts.skipMenu)) ? 'play' : RT.initialScreen(State.ui);   // có Menu thì hiện Menu trước
+  State._scrT = 0; State._overT = 0; State._scrDown = null;
+  if (State.screen === 'play') State.bgmCtl.trigger('start');
+  if (W && W.kind === 'block') { State._camFollow = false; State.camera = { x: W.x, y: W.y }; }
   State.playing = true;
   document.getElementById('btnPlay').disabled = true;
   document.getElementById('btnStop').disabled = false;
@@ -3900,16 +4728,19 @@ function play() {
 function stop() {
   State.playing = false;
   if (State.bgmCtl) { State.bgmCtl.stopAll(); State.bgmCtl = null; }
+  State._propTweens = [];
+  State._camR = null; State._camFx = null; State._pfx = null; State._camFollow = true; State._camK = 1; State._camBounds = null;
   for (const it of State.items) {          // trả nhân vật/khối về trạng thái lúc thiết kế
+    restoreProps(it);
     if (it.kind === 'sprite') { it._facing = 1; it._state = 'idle'; it._animFrame = 0; it.hp = it.maxHp; it._vx = 0; it._vy = 0; }
     if (it._spawnX != null) { it.x = it._spawnX; it.y = it._spawnY; it._spawnX = null; }
     if (it.kind === 'block') {
       if (it._solid0 != null) { it.solid = it._solid0; it.hazard = it._hazard0; }
+      it._twT = null;
       it._solid0 = null; it._hazard0 = null; it._xf = null; it._ta = null; it._hidden = false; it._customAnim = null;
     }
     it._dead = false;
   }
-  State.showMenu = false;
   State.keys = {};
   State.pointerToBtn.clear();
   State.joystick.active = false;
@@ -3920,6 +4751,9 @@ function stop() {
   document.getElementById('btnPlay').disabled = false;
   document.getElementById('btnStop').disabled = true;
   document.getElementById('inspector').classList.remove('hidden');
+  State.watch = null; State.watchPan = null; State.screen = null; State._scrDown = null;
+  const back = State._watchBack; State._watchBack = null;
+  if (back && (back.kind === 'camera' || State.items.indexOf(back) >= 0)) openTechModal(back);   // xem game xong thì quay lại Animation
 }
 
 /* ============================================================
@@ -3927,9 +4761,9 @@ function stop() {
    ============================================================ */
 function onPointerDown(e) {
   e.preventDefault();
-  if (State.playing && State.showMenu) { State.showMenu = false; if (State.bgmCtl) { State.bgmCtl.unlock(); State.bgmCtl.trigger('start'); } return; }
   if (State.playing) {
     const p = toStage(e.clientX, e.clientY);
+    if (RT.screenOn(State)) { RT.screenPointer(State, 'down', p); try { canvas.setPointerCapture(e.pointerId); } catch(_){} return; }
     const key = RT.hitUIButton(p, State.ui);
     if (key === '__joy__') {
       State.joystick.active = true; State.joystick.pointerId = e.pointerId;
@@ -3942,12 +4776,16 @@ function onPointerDown(e) {
       State.pointerToBtn.set(e.pointerId, key);
       State.keys[key] = true;
       try { canvas.setPointerCapture(e.pointerId); } catch(_){}
+    } else if (State.watch && State._camFollow === false) {
+      State.watchPan = { id: e.pointerId, sx: p.x, sy: p.y, cx: State.camera.x, cy: State.camera.y };
+      try { canvas.setPointerCapture(e.pointerId); } catch(_){}
     }
     return;
   }
+  if (State.tab === 'cam') State.tab = 'scene';
   if (State.tab === 'ui') {
     const p = toStage(e.clientX, e.clientY);
-    const hit = hitUIAt(p);
+    const hit = (State.uiScreen && State.uiScreen !== 'hud') ? hitScreenAt(p) : hitUIAt(p);
     if (hit) {
       State.uiSelected = hit;
       State.uiDrag = { kind: hit.kind, key: hit.key, dx: p.x - hit.x, dy: p.y - hit.y };
@@ -3965,6 +4803,15 @@ function onPointerDown(e) {
   }
   const p = toStage(e.clientX, e.clientY);
   const w = toWorld(p.x, p.y);
+  { const hs = State.items.find(i => i.id === State.selectedId);
+    if (hs && hs.kind === 'sprite' && hs.hpMode === 'fixed') {
+      const hg = RT.hpBarGeom(hs);
+      if (w.x >= hg.x - 8 && w.x <= hg.x + hg.w + 8 && w.y >= hg.y - 8 && w.y <= hg.y + hg.h + 8) {
+        State.hpDrag = { id: hs.id, dx: w.x - (hg.x + hg.w / 2), dy: w.y - (hg.y + hg.h / 2) };
+        try { canvas.setPointerCapture(e.pointerId); } catch(_){}
+        return;
+      }
+    } }
   for (let i = State.items.length - 1; i >= 0; i--) {
     const item = State.items[i];
     const b = RT.getBounds(item);
@@ -3979,37 +4826,49 @@ function onPointerDown(e) {
   }
   selectItem(null);
 }
+function hitScreenAt(p) {
+  const scr = State.ui.screens[State.uiScreen]; if (!scr) return null;
+  for (let i = scr.objects.length - 1; i >= 0; i--) {
+    const o = scr.objects[i];
+    const inside = o.type === 'button' ? RT.hitBtn(o, p, 4) : (Math.abs(p.x - o.x) <= o.w / 2 && Math.abs(p.y - o.y) <= o.h / 2);
+    if (inside) return { kind: 'scr', key: o.id, x: o.x, y: o.y };
+  }
+  return null;
+}
+function drawScreenEditor() {   // xem trước màn hình chờ / Game Over trong tab UI
+  const k = State.uiScreen, scr = State.ui.screens[k]; if (!scr) return;
+  ctx.save();
+  if (k === 'menu') { ctx.fillStyle = '#0e1116'; ctx.fillRect(0, 0, VW, VH); }
+  RT.drawScreen(ctx, scr, performance.now() / 1000, null, k === 'over');
+  for (const o of scr.objects) {
+    const sel = State.uiSelected && State.uiSelected.kind === 'scr' && State.uiSelected.key === o.id;
+    ctx.strokeStyle = sel ? '#ffb86b' : 'rgba(124,92,255,.7)'; ctx.lineWidth = sel ? 2.5 : 1.2; ctx.setLineDash(sel ? [] : [4, 3]);
+    ctx.strokeRect(o.x - o.w / 2, o.y - o.h / 2, o.w, o.h); ctx.setLineDash([]);
+    const hasImg = o.type === 'button' ? !!(o.imgs.up || o.imgs.down) : !!o.media;
+    if (o.type === 'image' && !hasImg) { ctx.fillStyle = 'rgba(124,92,255,.15)'; ctx.fillRect(o.x - o.w / 2, o.y - o.h / 2, o.w, o.h); ctx.fillStyle = '#e6e9ef'; ctx.font = 'bold 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('ẢNH', o.x, o.y); }
+  }
+  if (!scr.enabled) { ctx.fillStyle = 'rgba(255,184,107,.95)'; ctx.font = 'bold 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText('(màn hình này đang TẮT — bật ở bảng bên phải)', VW / 2, 8); }
+  ctx.restore();
+}
 function hitUIAt(p) {
   const ui = State.ui, L = ui.layout;
-  const tryBtn = (key, b) => {
-    if (!b) return null;
-    const dx = p.x - b.x, dy = p.y - b.y;
-    if (dx*dx + dy*dy <= (b.r + 6)*(b.r + 6)) return { kind: 'layout', key, x: b.x, y: b.y };
-    return null;
-  };
+  const tryBtn = (key, b) => (b && RT.hitBtn(b, p, 6)) ? { kind: 'layout', key, x: b.x, y: b.y } : null;
+  let h;
   if (ui.mode === 'joystick') {
-    let h;
     if ((h = tryBtn('jump', L.jump))) return h;
+    if ((h = tryBtn('down', L.down))) return h;
     if ((h = tryBtn('fire', L.fire))) return h;
-    if ((h = tryBtn('joyBase', L.joyBase))) return h;
+    const jb = L.joyBase, dx = p.x - jb.x, dy = p.y - jb.y;
+    if (dx*dx + dy*dy <= (jb.r + 6)*(jb.r + 6)) return { kind: 'layout', key: 'joyBase', x: jb.x, y: jb.y };
   } else {
-    let h;
-    if ((h = tryBtn('left',  L.left)))  return h;
-    if ((h = tryBtn('right', L.right))) return h;
-    if ((h = tryBtn('jump',  L.jump)))  return h;
-    if ((h = tryBtn('fire',  L.fire)))  return h;
+    for (const k of ['left', 'right', 'jump', 'down', 'fire']) if ((h = tryBtn(k, L[k]))) return h;
   }
   if (ui.buttons) {
-    for (const b of ui.buttons) {
-      const w = b.w || 70, h = b.h || 40;
-      if (p.x >= b.x - w/2 && p.x <= b.x + w/2 && p.y >= b.y - h/2 && p.y <= b.y + h/2)
-        return { kind: 'custom', key: b.id, x: b.x, y: b.y };
-    }
+    for (const b of ui.buttons) if (RT.hitBtn(b, p)) return { kind: 'custom', key: b.id, x: b.x, y: b.y };
   }
   return null;
 }
 function onPointerMove(e) {
-  if (State.playing && State.showMenu) return;
   if (State.playing) {
     const p = toStage(e.clientX, e.clientY);
     if (State.joystick.active && e.pointerId === State.joystick.pointerId) {
@@ -4021,9 +4880,16 @@ function onPointerMove(e) {
       State.keys['_joy_y'] = dy / L.r;
       return;
     }
+    const wp = State.watchPan;
+    if (wp && wp.id === e.pointerId) { State.camera.x = wp.cx - (p.x - wp.sx); State.camera.y = wp.cy - (p.y - wp.sy); return; }
     if (!State.pointerToBtn.has(e.pointerId)) return;
     const key = State.pointerToBtn.get(e.pointerId);
     State.keys[key] = RT.hitUIButton(p, State.ui) === key;
+    return;
+  }
+  if (State.hpDrag) {
+    const hs = State.items.find(i => i.id === State.hpDrag.id);
+    if (hs && hs.hpBar) { const p = toStage(e.clientX, e.clientY), w = toWorld(p.x, p.y); hs.hpBar.x = Math.round(w.x - State.hpDrag.dx); hs.hpBar.y = Math.round(w.y - State.hpDrag.dy); }
     return;
   }
   if (State.tab === 'ui' && State.uiDrag) {
@@ -4035,6 +4901,9 @@ function onPointerMove(e) {
     } else if (d.kind === 'custom') {
       const b = State.ui.buttons.find(x => x.id === d.key);
       if (b) { b.x = p.x - d.dx; b.y = p.y - d.dy; }
+    } else if (d.kind === 'scr') {
+      const o = State.ui.screens[State.uiScreen].objects.find(x => x.id === d.key);
+      if (o) { o.x = Math.round(p.x - d.dx); o.y = Math.round(p.y - d.dy); }
     }
     return;
   }
@@ -4058,17 +4927,24 @@ function onPointerMove(e) {
 }
 function onPointerUp(e) {
   if (State.playing) {
+    if (RT.screenOn(State)) {
+      const act = RT.screenPointer(State, 'up', toStage(e.clientX, e.clientY));
+      if (act === 'restart') { stop(); play({ skipMenu: true }); } else if (act === 'menu') { stop(); play(); }
+      return;
+    }
     if (State.joystick.active && e.pointerId === State.joystick.pointerId) {
       State.joystick.active = false; State.joystick.pointerId = null;
       State.keys['_joy_active'] = false;
       State.keys['_joy_x'] = 0; State.keys['_joy_y'] = 0;
       return;
     }
+    if (State.watchPan && State.watchPan.id === e.pointerId) State.watchPan = null;
     const key = State.pointerToBtn.get(e.pointerId);
     if (key) { State.keys[key] = false; State.pointerToBtn.delete(e.pointerId); }
     return;
   }
   cancelHold();
+  if (State.hpDrag) { State.hpDrag = null; renderInspector(); scheduleSave(); return; }
   if (State.uiDrag) { State.uiDrag = null; scheduleSave(); return; }
   if (State.panStart) { State.panStart = null; return; }
   if (State.drag) { State.drag = null; renderInspector(); scheduleSave(); }
@@ -4100,36 +4976,28 @@ function loopBody(t) {
   if (State.playing) RT.updateBGM(State, raw);   // nhạc theo đồng hồ thật
 
   if (State.playing) {
-    const menu = State.showMenu;
-    RT.runFixed(State, raw, (dt) => {
+    RT.updateScreens(State, raw);
+    if (RT.worldRuns(State)) RT.runFixed(State, raw, (dt) => {
       RT.snapshotPrev(State);
-      if (!menu) {
-        State.time += dt;
-        RT.updateTechAnims(State, dt);
-        for (const it of State.items) {
-          if (it.kind === 'sprite') RT.updateItem(State, it, dt, State.keys);
-          else if (it.kind === 'block') RT.updateBlock(it, dt);
-        }
-        RT.updateProjectiles(State, dt);
-        RT.updateParticles(State, dt);
-        RT.updateFloatingTexts(State, dt);
-        RT.updateShake(State, dt);
-        RT.updateCamera(State, dt);
-      } else {
-        for (const it of State.items) {
-          if (it.kind === 'sprite') RT.updateItem(State, it, dt, {});
-          else if (it.kind === 'block') RT.updateBlock(it, dt);
-        }
-        RT.updateParticles(State, dt);
-        RT.updateFloatingTexts(State, dt);
-        RT.updateShake(State, dt);
+      State.time += dt;
+      RT.updateTechAnims(State, dt);
+      for (const it of State.items) {
+        if (it.kind === 'sprite') { if (!State.watch) RT.updateItem(State, it, dt, State.keys); }
+        else if (it.kind === 'block') RT.updateBlock(it, dt);
       }
+      RT.updateProjectiles(State, dt);
+      RT.updateParticles(State, dt);
+      RT.updateFloatingTexts(State, dt);
+      RT.updateShake(State, dt);
+      RT.updateCamera(State, dt);
+      RT.updateCamAnim(State, dt);
     });
     RT.renderInterp(ctx, State, { editor: false }, State._alpha);
     if (State.opts && State.opts.showFps) RT.drawFps(ctx, State, raw);
   } else {
     const dt = Math.min(0.05, raw);
     for (const it of State.items) {
+      if (it.isText && it._twT != null) { it._twT += dt; const tt = it.txt || {}; if (!(+tt.speed > 0) || it._twT * tt.speed > String(tt.content || '').length + 6) it._twT = null; }
       if (it.kind === 'block' && it.animations && it.animations.default &&
           it.animations.default.frames.length > 1) {
         RT.updateBlock(it, dt);
@@ -4141,64 +5009,46 @@ function loopBody(t) {
 }
 
 function drawUIEditorOverlay() {
+  if (State.uiScreen && State.uiScreen !== 'hud') { drawScreenEditor(); return; }
   const ui = State.ui, L = ui.layout;
   ctx.save();
-  if (ui.mainMenu.enabled) {
-    ctx.fillStyle = ui.mainMenu.bg || '#0e1116';
-    ctx.fillRect(0, 0, VW, VH);
-    ctx.fillStyle = ui.mainMenu.titleColor || '#ffb86b';
-    ctx.font = 'bold 44px system-ui, sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(ui.mainMenu.title || 'Game', VW/2, VH/2 - 24);
-    ctx.fillStyle = ui.mainMenu.subColor || '#a8b6cc';
-    ctx.font = '16px system-ui, sans-serif';
-    ctx.fillText(ui.mainMenu.subtitle || 'Nhấn để bắt đầu', VW/2, VH/2 + 28);
-  }
-  const ghost = (b, key, label) => {
-    if (!b) return;
-    const sel = State.uiSelected && State.uiSelected.kind === 'layout' && State.uiSelected.key === key;
-    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI*2);
-    ctx.fillStyle = 'rgba(124,92,255,.2)'; ctx.fill();
+  const mark = (b, sel, label) => {
+    ctx.save();
+    if (b.show === false) ctx.globalAlpha = 0.45;
+    const im = RT.btnImg(b, false);
+    if (im) RT.drawBtnImg(ctx, b, im);
+    RT.btnPath(ctx, b);
+    ctx.fillStyle = im ? 'rgba(124,92,255,.08)' : 'rgba(124,92,255,.2)'; ctx.fill();
     ctx.strokeStyle = sel ? '#ffb86b' : 'rgba(124,92,255,.7)';
-    ctx.lineWidth = sel ? 2.5 : 1.5; ctx.stroke();
-    ctx.fillStyle = '#e6e9ef';
-    ctx.font = 'bold 12px system-ui, sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(label, b.x, b.y);
-  };
-  if (ui.mode === 'joystick') {
-    ghost(L.joyBase, 'joyBase', 'JOY');
-    ghost(L.jump, 'jump', '▲');
-    ghost(L.fire, 'fire', 'F');
-  } else {
-    ghost(L.left, 'left', '◀');
-    ghost(L.right, 'right', '▶');
-    ghost(L.jump, 'jump', '▲');
-    ghost(L.fire, 'fire', 'F');
-  }
-  if (ui.buttons) {
-    for (const b of ui.buttons) {
-      const sel = State.uiSelected && State.uiSelected.kind === 'custom' && State.uiSelected.key === b.id;
-      const w = b.w || 70, h = b.h || 40;
-      const x = b.x - w/2, y = b.y - h/2;
-      ctx.save();
-      ctx.beginPath();
-      const r = 10;
-      ctx.moveTo(x + r, y);
-      ctx.arcTo(x + w, y, x + w, y + h, r);
-      ctx.arcTo(x + w, y + h, x, y + h, r);
-      ctx.arcTo(x, y + h, x, y, r);
-      ctx.arcTo(x, y, x + w, y, r);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(124,92,255,.2)'; ctx.fill();
-      ctx.strokeStyle = sel ? '#ffb86b' : 'rgba(124,92,255,.7)';
-      ctx.lineWidth = sel ? 2.5 : 1.5; ctx.stroke();
+    ctx.lineWidth = sel ? 2.5 : 1.5;
+    if (b.show === false) ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (!im || b.show === false) {
       ctx.fillStyle = '#e6e9ef';
       ctx.font = 'bold 12px system-ui, sans-serif';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(b.label || b.key, b.x, b.y);
-      ctx.restore();
+      ctx.fillText(b.show === false ? label + ' (ẩn)' : label, b.x, b.y);
     }
+    ctx.restore();
+  };
+  const ghost = (key) => {
+    const b = L[key]; if (!b) return;
+    mark(b, State.uiSelected && State.uiSelected.kind === 'layout' && State.uiSelected.key === key, RT.UI_MAIN_DEF[key].glyph);
+  };
+  if (ui.mode === 'joystick') {
+    const jb = L.joyBase, sel = State.uiSelected && State.uiSelected.kind === 'layout' && State.uiSelected.key === 'joyBase';
+    ctx.beginPath(); ctx.arc(jb.x, jb.y, jb.r, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(124,92,255,.2)'; ctx.fill();
+    ctx.strokeStyle = sel ? '#ffb86b' : 'rgba(124,92,255,.7)'; ctx.lineWidth = sel ? 2.5 : 1.5; ctx.stroke();
+    ctx.fillStyle = '#e6e9ef'; ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('JOY', jb.x, jb.y);
+    ghost('jump'); ghost('down'); ghost('fire');
+  } else {
+    ghost('left'); ghost('right'); ghost('jump'); ghost('down'); ghost('fire');
+  }
+  if (ui.buttons) {
+    for (const b of ui.buttons) mark(b, State.uiSelected && State.uiSelected.kind === 'custom' && State.uiSelected.key === b.id, b.label || b.key);
   }
   ctx.restore();
 }
@@ -4211,7 +5061,7 @@ function makeTrack(o) {
   return {
     id: o.id || uid(), name: o.name || 'Nhạc', url: o.url || '',
     volume: o.volume != null ? Math.max(0, Math.min(1, +o.volume || 0)) : 0.8,
-    startOn: o.startOn || 'start', delay: Math.max(0, +o.delay || 0),
+    startOn: o.startOn === 'death' ? 'death' : 'start', delay: Math.max(0, +o.delay || 0),
     loop: o.loop === 'count' ? 'count' : 'infinite', loopCount: Math.max(1, Math.round(+o.loopCount || 1)),
     stopMode: o.stopMode || 'never', stopAfter: Math.max(0.1, +o.stopAfter || 30),
     fadeIn: Math.max(0, +o.fadeIn || 0), fadeOut: Math.max(0, +o.fadeOut || 0)
@@ -4249,14 +5099,21 @@ function serializeEvents(events) {
   }));
 }
 function serialize() {
+  const live = State.playing ? State.items.filter(i => i._propSnap).map(i => [i, snapProps(i)]) : [];
+  live.forEach(([i]) => applySnap(i, i._propSnap));
+  try { return serializeCore(); } finally { live.forEach(([i, o]) => applySnap(i, o)); }
+}
+function serializeCore() {
   return {
     varDefs: State.varDefs.map(d => ({ name: d.name, value: d.value })),
+    fonts: State.fonts.map(f => ({ id: f.id, name: f.name, ext: f.ext, url: f.url })),
 
     vw: VW, vh: VH,
     res: { scale: State.res.scale, pixel: !!State.res.pixel },
-    opts: { turnAnim: !!State.opts.turnAnim, fixedStep: State.opts.fixedStep !== false, lowFx: !!State.opts.lowFx, showFps: !!State.opts.showFps },
+    opts: { turnAnim: !!State.opts.turnAnim, fixedStep: State.opts.fixedStep !== false, lowFx: !!State.opts.lowFx, showFps: !!State.opts.showFps, unifiedSize: !!State.opts.unifiedSize },
     music: { tracks: State.music.tracks.map(t => Object.assign({}, t)) },
-    ui: JSON.parse(JSON.stringify(State.ui)),
+    ui: serializeUI(State.ui),
+    camAnim: State.camAnim ? JSON.parse(JSON.stringify(State.camAnim)) : null,
     items: State.items.map(it => {
       if (it.kind === 'sprite') {
         const animations = {};
@@ -4267,7 +5124,7 @@ function serialize() {
           hb: { ox: it.hb.ox, oy: it.hb.oy, hw: it.hb.hw, hh: it.hb.hh },
           hitboxes: (it.hitboxes || []).map(h => ({ ox: h.ox, oy: h.oy, w: h.w, h: h.h })),
           events: serializeEvents(it.events),
-          control: it.control, camera: !!it.camera, hpMode: it.hpMode || 'default',
+          control: it.control, camera: !!it.camera, hpMode: it.hpMode || 'default', hpBar: sanitizeHpBar(it.hpBar), sizePct: it.sizePct || 0,
           animations,
           shoot: {
             enabled: !!it.shoot.enabled, dir: it.shoot.dir || 'forward',
@@ -4297,7 +5154,7 @@ function serialize() {
       return {
         kind: 'block', id: it.id, name: it.name,
         x: it.x, y: it.y, w: it.w, h: it.h,
-        solid: it._solid0 != null ? it._solid0 : it.solid, hazard: it._hazard0 != null ? it._hazard0 : it.hazard, tex,
+        solid: it._solid0 != null ? it._solid0 : it.solid, hazard: it._hazard0 != null ? it._hazard0 : it.hazard, hazardDmg: it.hazardDmg != null ? it.hazardDmg : 10, sizePct: it.sizePct || 0, isText: !!it.isText, txt: it.isText ? sanitizeTxt(it.txt) : null, tex,
         hitboxes: (it.hitboxes || []).map(h => ({ ox: h.ox, oy: h.oy, w: h.w, h: h.h })),
         animations: (() => {
           const o = {};
@@ -4313,17 +5170,25 @@ function serialize() {
 
 function deserialize(data) {
   State.res = { scale: Math.max(1, Math.min(4, Math.round(+(data && data.res && data.res.scale) || 1))), pixel: !!(data && data.res && data.res.pixel) };
-  State.opts = { turnAnim: !(data && data.opts) || data.opts.turnAnim !== false, fixedStep: !(data && data.opts) || data.opts.fixedStep !== false, lowFx: !!(data && data.opts && data.opts.lowFx), showFps: !!(data && data.opts && data.opts.showFps) };
+  State.opts = { turnAnim: !(data && data.opts) || data.opts.turnAnim !== false, fixedStep: !(data && data.opts) || data.opts.fixedStep !== false, lowFx: !!(data && data.opts && data.opts.lowFx), showFps: !!(data && data.opts && data.opts.showFps), unifiedSize: !!(data && data.opts && data.opts.unifiedSize) };
   State.music = { tracks: ((data && data.music && data.music.tracks) || []).map(makeTrack) };
+  State.fonts = ((data && data.fonts) || []).filter(f => f && f.id && f.url).map(f => ({ id: String(f.id), name: String(f.name || 'Font'), ext: f.ext === 'otf' ? 'otf' : 'ttf', url: f.url }));
   State.varDefs = ((data && data.varDefs) || []).map(d => ({ name: String(d.name || ''), value: d.value != null ? String(d.value) : '0' }));
   State.items = [];
   State.selectedId = null;
-  State.ui = (data && data.ui) ? JSON.parse(JSON.stringify(data.ui)) : RT.defaultUI();
+  State.ui = RT.normalizeUI((data && data.ui) ? JSON.parse(JSON.stringify(data.ui)) : null);
+  State.camAnim = (data && data.camAnim) ? sanitizeCam(data.camAnim) : null;
   const items = (data && data.items) || [];
 
   let pending = 0;
   const doneOne = () => { pending--; if (pending === 0) refreshAll(); };
   const track = (p) => { pending++; Promise.resolve(p).then(doneOne); };
+  for (const f of State.fonts) track(loadFontFace(f));
+  for (const f of RT.screenFrames(State.ui)) track(loadImage(f.url).then(img => { f.img = img; }));
+  for (const ub of Object.values(State.ui.layout).concat(State.ui.buttons)) for (const st of ['up', 'down']) {
+    const e = ub && ub.imgs && ub.imgs[st];
+    if (e && e.url) track(loadImage(e.url).then(img => { e.img = img; }));
+  }
 
   for (const d of items) {
     if (d.kind === 'sprite') {
@@ -4378,7 +5243,7 @@ function deserialize(data) {
         x: d.x, y: d.y, w: d.w, h: d.h,
         hb: d.hb, hitboxes, events,
         control: d.control,
-        camera: !!d.camera, hpMode: d.hpMode || 'default',
+        camera: !!d.camera, hpMode: ['bar', 'fixed'].indexOf(d.hpMode) >= 0 ? d.hpMode : 'default', hpBar: sanitizeHpBar(d.hpBar), sizePct: +d.sizePct || 0,
         animations, shoot,
         botRange: d.botRange != null ? d.botRange : 150,
         botPatrol: d.botPatrol != null ? d.botPatrol : 80,
@@ -4412,7 +5277,7 @@ function deserialize(data) {
       const bl = makeBlock({
         id: d.id || uid(), name: d.name,
         x: d.x, y: d.y, w: d.w, h: d.h,
-        solid: d.solid, hazard: d.hazard, tex,
+        solid: d.solid, hazard: d.hazard, hazardDmg: d.hazardDmg != null ? Math.max(0, +d.hazardDmg || 0) : 10, sizePct: +d.sizePct || 0, isText: !!d.isText, txt: d.isText ? sanitizeTxt(d.txt) : undefined, tex,
         hitboxes,
         animations: banims
       });
@@ -4520,7 +5385,7 @@ function cloneItem(it) {
       for (const a in v) c.animations[a] = Object.assign({}, v[a], { frames: v[a].frames.map(f => Object.assign({}, f, { hitboxes: (f.hitboxes || []).map(h => Object.assign({}, h)) })) });
     } else if (k === 'tex') {
       c.tex = {}; for (const t in v) c.tex[t] = v[t] ? Object.assign({}, v[t]) : v[t];
-    } else if (k === 'events' || k === 'hitboxes' || k === 'hb' || k === 'shoot' || k === 'ai' || k === 'techAnim') c[k] = JSON.parse(JSON.stringify(v));
+    } else if (k === 'events' || k === 'hitboxes' || k === 'hb' || k === 'shoot' || k === 'ai' || k === 'techAnim' || k === 'txt' || k === 'hpBar') c[k] = JSON.parse(JSON.stringify(v));
     else c[k] = v;
   }
   return c;
@@ -4626,6 +5491,85 @@ async function renderSettings() {
   document.getElementById('setAutosave').checked = !!Settings.get().autosave;
   document.getElementById('setWarn').checked = Settings.get().warn !== false;
 }
+const MIME_BY_EXT = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp',
+  mp3: 'audio/mpeg', ogg: 'audio/ogg', wav: 'audio/wav', webm: 'audio/webm', aac: 'audio/aac', m4a: 'audio/mp4', flac: 'audio/flac', ttf: 'font/ttf', otf: 'font/otf' };
+async function unzipAll(file) {   // đọc mọi file trong ZIP (kiểu Store hoặc Deflate) → { tên: Uint8Array }
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('Không phải file ZIP hợp lệ');
+  const n = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const out = {}, dec = new TextDecoder();
+  for (let k = 0; k < n; k++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+    const nl = dv.getUint16(p + 28, true), el2 = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+    const off = dv.getUint32(p + 42, true);
+    const name = dec.decode(buf.subarray(p + 46, p + 46 + nl)).replace(/\\/g, '/');
+    p += 46 + nl + el2 + cl;
+    if (name.endsWith('/') || name.split('/').some(sg => sg === '__MACOSX')) continue;
+    const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+    let data = buf.subarray(start, start + csize);
+    if (method === 8) {
+      if (typeof DecompressionStream === 'undefined') throw new Error('Trình duyệt không giải nén được ZIP kiểu Deflate');
+      data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    } else if (method !== 0) continue;
+    out[name] = data;
+  }
+  return out;
+}
+function backupName() {
+  const meta = Projects.meta(State.currentProjectId);
+  const n = String((meta && meta.name) || 'du-an').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
+  return n.replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'du-an';
+}
+function downloadBackupZip() {   // ZIP = TenDuAn.mnhr (không nhúng ảnh/nhạc) + thư mục assets/
+  try {
+    const meta = Projects.meta(State.currentProjectId), name = backupName();
+    const ex = Exporter.extractAssets(serialize());
+    const files = {};
+    files[name + '.mnhr'] = JSON.stringify({ mnhr: 1, engine: 'Alpha 9.5.0', name: meta ? meta.name : 'Dự án', savedAt: Date.now(), data: ex.data });
+    for (const pth in ex.files) files[pth] = ex.files[pth];
+    const bytes = Exporter.makeZip(files);
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
+    const a = document.createElement('a'); a.href = url; a.download = name + '_backup.zip'; a.rel = 'noopener';
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 2000);
+    toast('Đã tạo ' + name + '_backup.zip (' + fmtSize(bytes.length) + ', ' + Object.keys(ex.files).length + ' file trong assets)', 'ok', 3500);
+  } catch (e) { toast('Backup thất bại: ' + ((e && e.message) || e), 'err', 5000); }
+}
+async function importBackupZip(file) {
+  let files;
+  try { files = await unzipAll(file); } catch (e) { toast('Nhập ZIP thất bại: ' + ((e && e.message) || e), 'err', 5000); return; }
+  const mn = Object.keys(files).filter(k => /\.mnhr$/i.test(k)).sort((a, b) => a.split('/').length - b.split('/').length)[0];
+  if (!mn) { toast('ZIP này không có file .mnhr', 'err', 4000); return; }
+  let obj;
+  try { obj = JSON.parse(new TextDecoder().decode(files[mn]).trim()); } catch (e) { toast('File .mnhr trong ZIP bị hỏng', 'err', 4000); return; }
+  const data = obj && obj.data ? obj.data : obj;
+  if (!data || !Array.isArray(data.items)) { toast('File .mnhr thiếu dữ liệu dự án', 'err', 4000); return; }
+  const dir = mn.indexOf('/') >= 0 ? mn.slice(0, mn.lastIndexOf('/') + 1) : '';
+  const cache = new Map(); let miss = 0;
+  const toUrl = async (ref) => {
+    if (cache.has(ref)) return cache.get(ref);
+    const bytes = files[ref] || files[dir + ref];
+    if (!bytes) { miss++; cache.set(ref, ref); return ref; }
+    const ext = ref.split('.').pop().toLowerCase();
+    const u = await readAsDataURL(new Blob([bytes], { type: MIME_BY_EXT[ext] || 'application/octet-stream' }));
+    cache.set(ref, u); return u;
+  };
+  const walk = async (o) => {
+    if (Array.isArray(o)) { for (const x of o) await walk(x); return; }
+    if (!o || typeof o !== 'object') return;
+    if (typeof o.url === 'string' && o.url.indexOf('assets/') === 0) o.url = await toUrl(o.url);
+    for (const k in o) if (o[k] && typeof o[k] === 'object') await walk(o[k]);
+  };
+  toast('Đang nhập backup…', 'ok', 1500);
+  await walk(data);
+  if (miss) toast('Thiếu ' + miss + ' file trong assets/ của ZIP — các ảnh/nhạc đó sẽ trống', 'err', 5000);
+  await importMnhrObject(obj && obj.data ? obj : { name: 'Dự án', data });
+}
 function mnhrText() {
   const meta = Projects.meta(State.currentProjectId);
   return JSON.stringify({ mnhr: 1, engine: 'Alpha 9.5.0', name: meta ? meta.name : 'Dự án', savedAt: Date.now(), data: serialize() });
@@ -4655,6 +5599,9 @@ async function copyMnhr() {
 async function importMnhrText(text) {
   let obj;
   try { obj = JSON.parse(String(text).trim()); } catch (e) { toast('Không phải file .mnhr hợp lệ', 'err', 4000); return; }
+  return importMnhrObject(obj);
+}
+async function importMnhrObject(obj) {
   const data = obj && obj.data ? obj.data : obj;
   if (!data || !Array.isArray(data.items)) { toast('File .mnhr thiếu dữ liệu dự án', 'err', 4000); return; }
   if (!(await guardDirty())) return;
@@ -4673,11 +5620,15 @@ function bindSettings() {
   $('setTheme').onchange = (e) => Settings.set('theme', e.target.value);
   $('setAutosave').onchange = (e) => Settings.set('autosave', e.target.checked);
   $('setWarn').onchange = (e) => Settings.set('warn', e.target.checked);
-  $('btnMnhrSave').onclick = downloadMnhr;
+  $('btnMnhrSave').onclick = downloadBackupZip; $('btnMnhrSave').textContent = 'Tải backup (.zip)';
+  $('btnMnhrLoad').textContent = 'Nhập backup (.zip hoặc .mnhr cũ)';
+  for (const sc of document.querySelectorAll('.set-sec')) if (sc.textContent.indexOf('Sao lưu dự án') >= 0) sc.textContent = 'Sao lưu dự án (.zip = file .mnhr + thư mục assets)';
   $('btnMnhrCopy').onclick = copyMnhr;
   $('btnMnhrLoad').onclick = async () => {
     const f = await pickFiles({ accept: '*/*' });
-    if (f[0]) importMnhrText(await f[0].text());
+    if (!f[0]) return;
+    const hd = new Uint8Array(await f[0].slice(0, 2).arrayBuffer());
+    if (hd[0] === 0x50 && hd[1] === 0x4b) importBackupZip(f[0]); else importMnhrText(await f[0].text());
   };
   $('btnMnhrPaste').onclick = async () => {
     let t = $('mnhrPaste').value;
@@ -4709,7 +5660,7 @@ function renderBgmList() {
     const c = el('div'); c.style.cssText = 'border:1px solid #262d3f;padding:8px;margin-bottom:8px;';
     c.appendChild(row('Tên', textInput(t.name, v => { t.name = v; scheduleSave(); })));
     c.appendChild(row('Âm lượng (%)', numInput(Math.round(t.volume * 100), v => { t.volume = clamp(v, 0, 100) / 100; scheduleSave(); }, 5, 0, 100)));
-    c.appendChild(row('Bắt đầu khi', selectInput(t.startOn, [['menu', 'Hiện Main Menu'], ['start', 'Bắt đầu chơi'], ['death', 'Người chơi chết']], v => { t.startOn = v; scheduleSave(); })));
+    c.appendChild(row('Bắt đầu khi', selectInput(t.startOn, [['start', 'Bắt đầu chơi'], ['death', 'Người chơi chết']], v => { t.startOn = v; scheduleSave(); })));
     c.appendChild(row('Trễ (giây)', numInput(t.delay, v => { t.delay = Math.max(0, v); scheduleSave(); }, 0.5, 0)));
     c.appendChild(row('Lặp', selectInput(t.loop, [['infinite', 'Vô hạn'], ['count', 'Số lần']], v => { t.loop = v; scheduleSave(); renderBgmList(); })));
     if (t.loop === 'count') c.appendChild(row('Số lần', numInput(t.loopCount, v => { t.loopCount = Math.max(1, Math.round(v)); scheduleSave(); }, 1, 1)));
@@ -4746,9 +5697,15 @@ function openBgmModal() {
    ANIMATION KỸ THUẬT (khối): dữ liệu + menu + preview
    ============================================================ */
 const TA_EASE = [['linear', 'Đều'], ['out', 'Chậm dần'], ['in', 'Nhanh dần'], ['inout', 'Chậm - nhanh - chậm'], ['back', 'Vọt rồi về'], ['bounce', 'Nảy'], ['elastic', 'Đàn hồi'], ['bezier', 'Tự chỉnh (2 điểm điều khiển)']];
+const TA_CAM_PROPS = [['x', 'Vị trí X', 1], ['y', 'Vị trí Y', 1], ['zoom', 'Zoom (1 = gốc)', 0.05], ['rot', 'Xoay (độ)', 1], ['fade', 'Fade màn hình (0-1)', 0.05], ['letter', 'Viền điện ảnh (0-0.5)', 0.01], ['shake', 'Rung liên tục (px)', 0.5]];
+const TA_CAM_ACTIONS = [['shake', 'Rung màn hình'], ['camFollow', 'Bật/tắt camera bám NV'], ['camTarget', 'Đổi NV mà camera bám'], ['camSmooth', 'Đổi độ mượt bám camera'], ['camBounds', 'Giới hạn vùng camera'],
+  ['signal', 'Gửi tín hiệu (cho nhân vật / khối)'], ['var', 'Đổi biến game'], ['sound', 'Phát âm thanh (bíp)'], ['startBlock', 'Chạy animation của khối'], ['setProps', 'Đổi thuộc tính của NV/Khối'], ['stopAnim', 'Dừng chuỗi này']];
+const taIsCam = () => !!(taUI.item && taUI.item.kind === 'camera');
+const taActs = () => taIsCam() ? TA_CAM_ACTIONS : TA_ACTIONS;
+const taAllActs = () => TA_ACTIONS.concat(TA_CAM_ACTIONS);
 const TA_PROPS = [['x', 'Vị trí X', 1], ['y', 'Vị trí Y', 1], ['rot', 'Xoay (độ)', 1], ['sc', 'Phóng to (đều)', 0.05], ['sx', 'Rộng (nhân)', 0.05], ['sy', 'Cao (nhân)', 0.05], ['alpha', 'Độ mờ (0-1)', 0.05]];
 const TA_ACTIONS = [['shake', 'Rung màn hình'], ['customAnim', 'Phát animation tuỳ chỉnh của khối'], ['signal', 'Gửi tín hiệu (cho nhân vật / khối)'], ['solid', 'Bật/tắt va chạm (rắn)'],
-  ['hazard', 'Bật/tắt gây sát thương'], ['visible', 'Hiện/ẩn khối'], ['var', 'Đổi biến game'], ['sound', 'Phát âm thanh (bíp)'], ['startBlock', 'Chạy animation của khối khác'], ['stopAnim', 'Dừng chuỗi này']];
+  ['hazard', 'Bật/tắt gây sát thương'], ['visible', 'Hiện/ẩn khối'], ['var', 'Đổi biến game'], ['sound', 'Phát âm thanh (bíp)'], ['startBlock', 'Chạy animation của khối khác'], ['stopAnim', 'Dừng chuỗi này'], ['setProps', 'Đổi thuộc tính của NV/Khối khác']];
 const taUI = { item: null, t: 0, playing: false, last: 0, sel: null, zoom: 1, px: 0, py: 0, mode: 'normal', cur: null, view: null, bezIn: [] };
 const TA_CSS = '#taModal .modal-box{width:min(780px,98vw);max-width:98vw;max-height:96vh;max-height:96dvh;overflow:auto;padding:0 10px 10px;box-sizing:border-box;}' +
   '#taHead{position:sticky;top:0;z-index:6;display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--panel,#14161c);padding:6px 0;min-height:36px;}' +
@@ -4777,7 +5734,7 @@ function newTechStep(ta, it) {
   const last = ta.steps[ta.steps.length - 1];
   return { id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: 'Bước ' + (ta.steps.length + 1), dur: 1,
     after: { ref: last ? last.id : 'start', mode: 'end', delay: 0 },
-    props: { x: { on: true, from: ta.space === 'abs' ? it.x : 0, to: ta.space === 'abs' ? it.x + 100 : 100 } }, ease: 'linear', bez: [0.25, 0.1, 0.25, 1] };
+    props: it.kind === 'camera' ? { zoom: { on: true, from: null, to: 1.5 } } : { x: { on: true, from: ta.space === 'abs' ? it.x : 0, to: ta.space === 'abs' ? it.x + 100 : 100 } }, ease: 'linear', bez: [0.25, 0.1, 0.25, 1] };
 }
 function sanitizeTech(t) {
   if (!t || typeof t !== 'object') return null;
@@ -4789,6 +5746,7 @@ function sanitizeTech(t) {
   out.origin = { x: Math.max(-500, Math.min(500, num(t.origin && t.origin.x, 0))), y: Math.max(-500, Math.min(500, num(t.origin && t.origin.y, 0))) };
   out.trigger = { type: ['start', 'touch', 'signal', 'button', 'var'].indexOf(tg.type) >= 0 ? tg.type : 'start', delay: Math.max(0, num(tg.delay, 0)), name: String(tg.name || ''), button: String(tg.button || ''),
     cond: { var: String((tg.cond && tg.cond.var) || ''), op: String((tg.cond && tg.cond.op) || '>='), value: String(tg.cond && tg.cond.value != null ? tg.cond.value : '1') } };
+  if (typeof t.fadeColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(t.fadeColor)) out.fadeColor = t.fadeColor;
   out.repeat = ['none', 'loop', 'pingpong'].indexOf(t.repeat) >= 0 ? t.repeat : 'none';
   out.count = Math.max(0, Math.round(num(t.count, 0)));
   out.once = !!t.once; out.retrigger = t.retrigger === 'restart' ? 'restart' : 'ignore'; out.space = t.space === 'abs' ? 'abs' : 'rel';
@@ -4796,7 +5754,7 @@ function sanitizeTech(t) {
   out.steps = (Array.isArray(t.steps) ? t.steps : []).map((st, i) => {
     let id = String((st && st.id) || ('s' + i)); while (ids[id]) id += '_'; ids[id] = 1;
     const props = {};
-    ['x', 'y', 'rot', 'sx', 'sy', 'sc', 'alpha'].forEach(k => {
+    ['x', 'y', 'rot', 'sx', 'sy', 'sc', 'alpha', 'zoom', 'fade', 'letter', 'shake'].forEach(k => {
       const p = st && st.props && st.props[k];
       if (p && p.on) props[k] = { on: true, from: (p.from === null || p.from === undefined || p.from === '') ? null : num(p.from, 0), to: num(p.to, 0) };
     });
@@ -4807,14 +5765,61 @@ function sanitizeTech(t) {
       bez: (st && Array.isArray(st.bez) && st.bez.length === 4) ? st.bez.map(v => num(v, 0)) : [0.25, 0.1, 0.25, 1] };
   });
   out.rules = (Array.isArray(t.rules) ? t.rules : []).map((r, i) => ({ id: String((r && r.id) || ('r' + i)), step: String((r && r.step) || ''),
-    after: (r && r.after && r.after.kind === 'rule' && r.after.ref) ? { kind: 'rule', ref: String(r.after.ref) } : null, when: (r && r.when === 'start') ? 'start' : 'end', delay: Math.max(0, num(r && r.delay, 0)), action: String((r && r.action) || 'shake'), params: Object.assign({}, (r && r.params) || {}) }));
+    after: (r && r.after && r.after.kind === 'rule' && r.after.ref) ? { kind: 'rule', ref: String(r.after.ref) } : null, when: (r && r.when === 'start') ? 'start' : 'end', delay: Math.max(0, num(r && r.delay, 0)), action: String((r && r.action) || 'shake'), params: JSON.parse(JSON.stringify((r && r.params) || {})) }));
   return out;
 }
 function taTotal() { return Math.max(0.01, RT.techSchedule(taUI.item.techAnim, taUI.item).total); }
 function taStep(id) { return taUI.item.techAnim.steps.find(x => x.id === id) || null; }
 
+function taDrawCam() {   // xem trước đúng góc nhìn camera (zoom/xoay/fade/viền) tại thời điểm t
+  const cv = document.getElementById('taPrev'); if (!cv || !taUI.item) return;
+  const ta = taUI.item.techAnim, g = cv.getContext('2d'), W = cv.width, H = cv.height;
+  const sched = RT.techSchedule(ta, null), T = Math.max(0.01, sched.total);
+  const fol = State.items.find(i => i.kind === 'sprite' && i.camera);
+  const nat = { x: fol ? fol.x : VW / 2, y: fol ? fol.y : VH / 2 };
+  const fx = RT.evalCam(ta, taUI.t, sched, nat);
+  const off = taUI.off || (taUI.off = document.createElement('canvas')); off.width = VW; off.height = VH;
+  RT.render(off.getContext('2d'), { items: State.items, camera: { x: nat.x, y: nat.y }, projectiles: [], particles: [], floatingTexts: [], opts: {}, ui: State.ui, playing: false, _camFx: fx }, { editor: false });
+  taUI.view = { W, H, sc: 1, sc0: 1, ox: 0, oy: 0, c0x: 0, c0y: 0 };
+  g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#0f1115'; g.fillRect(0, 0, W, H);
+  const k = Math.min(W / VW, H / VH), w = VW * k, h = VH * k, x0 = (W - w) / 2, y0 = (H - h) / 2;
+  g.drawImage(off, x0, y0, w, h);
+  g.strokeStyle = 'rgba(255,255,255,.25)'; g.strokeRect(x0 + 0.5, y0 + 0.5, w - 1, h - 1);
+  g.fillStyle = '#fff'; g.font = '13px sans-serif'; g.textAlign = 'left';
+  g.fillText('t = ' + taUI.t.toFixed(2) + 's / ' + T.toFixed(2) + 's · zoom ' + fx.zoom.toFixed(2) + ' · xoay ' + Math.round(fx.rot) + '° · fade ' + fx.fade.toFixed(2), 8, 16);
+  const fl = [];
+  ta.rules.forEach(r => { const tau = taRuleTime(ta, sched, r); if (tau != null && taUI.t >= tau && taUI.t - tau < 0.45) { const a = taAllActs().find(x => x[0] === r.action); fl.push(a ? a[1] : r.action); } });
+  g.fillStyle = '#7fbf63'; g.textAlign = 'center';
+  fl.slice(0, 3).forEach((f, i) => g.fillText('▶ ' + f, W / 2, 34 + i * 16));
+  taTimeline();
+}
+function taOtherT(ta, T, t) {   // thời điểm tương ứng trong chuỗi của khối khác (theo kiểu lặp của nó)
+  const lp = ta.repeat || 'none', cnt = Math.max(0, Math.round(ta.count || 0));
+  if (lp === 'none') return Math.min(t, T);
+  const period = lp === 'pingpong' ? 2 * T : T, cyc = Math.floor(t / period);
+  if (cnt > 0 && cyc >= cnt) return lp === 'pingpong' ? 0 : T;
+  const u = t - cyc * period; return (lp === 'pingpong' && u > T) ? 2 * T - u : u;
+}
+function taGhost(g, o, t) {   // vẽ NV/khối khác: hình thật + animation đang chạy, nhưng mờ
+  let xf = null;
+  if (o.kind === 'block' && o.techAnim && o.techAnim.enabled && o.techAnim.steps && o.techAnim.steps.length) {
+    try { const sc = RT.techSchedule(o.techAnim, o); xf = RT.evalTech(o, o.techAnim, taOtherT(o.techAnim, Math.max(0.01, sc.total), t), sc); } catch (_) { xf = null; }
+  }
+  const an = o.animations && (o.kind === 'block' ? o.animations.default : (o.animations.idle || o.animations.default));
+  let img = null;
+  if (an && an.frames && an.frames.length) { const f = an.frames[Math.floor(t * (an.fps || 8)) % an.frames.length]; img = f && f.img; }
+  if (!img && o.tex && o.tex.all && o.tex.all.img) img = o.tex.all.img;
+  const xa = xf ? Math.max(0, Math.min(1, xf.alpha)) : 1;
+  g.save();
+  if (xf) { g.translate(o.x + xf.px + xf.dx, o.y + xf.py + xf.dy); g.rotate(xf.rot); g.scale(xf.sx, xf.sy); g.translate(-(o.x + xf.px), -(o.y + xf.py)); }
+  if (o.isText) { g.globalAlpha = 0.4 * xa; RT.drawTextItem(g, o, o.x, o.y); }
+  else if (img && img.complete !== false) { g.globalAlpha = 0.4 * xa; g.drawImage(img, o.x - o.w / 2, o.y - o.h / 2, o.w, o.h); }
+  else { g.globalAlpha = xa; g.fillStyle = o.kind === 'block' ? 'rgba(130,140,160,.28)' : 'rgba(111,168,90,.35)'; g.fillRect(o.x - o.w / 2, o.y - o.h / 2, o.w, o.h); }
+  g.restore();
+}
 function taDraw() {
   const cv = document.getElementById('taPrev'); if (!cv || !taUI.item) return;
+  if (taIsCam()) { taDrawCam(); return; }
   const it = taUI.item, ta = it.techAnim, g = cv.getContext('2d');
   const sched = RT.techSchedule(ta, taUI.item), T = Math.max(0.01, sched.total);
   let x0 = it.x - it.w / 2, y0 = it.y - it.h / 2, x1 = it.x + it.w / 2, y1 = it.y + it.h / 2;
@@ -4839,11 +5844,7 @@ function taDraw() {
   for (let x = Math.floor(vx0 / gs) * gs; x <= vx1; x += gs) { g.moveTo(x, vy0); g.lineTo(x, vy1); }
   for (let y = Math.floor(vy0 / gs) * gs; y <= vy1; y += gs) { g.moveTo(vx0, y); g.lineTo(vx1, y); }
   g.stroke();
-  for (const o of State.items) {
-    if (o === it) continue;
-    g.fillStyle = o.kind === 'block' ? 'rgba(130,140,160,.28)' : 'rgba(111,168,90,.35)';
-    g.fillRect(o.x - o.w / 2, o.y - o.h / 2, o.w, o.h);
-  }
+  for (const o of State.items) if (o !== it) taGhost(g, o, taUI.t);
   g.setLineDash([6 / sc, 5 / sc]); g.strokeStyle = 'rgba(255,184,107,.85)'; g.lineWidth = 1.5 / sc; g.beginPath();
   path.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.stroke(); g.setLineDash([]);
   g.font = (11 / sc) + 'px sans-serif';
@@ -4858,7 +5859,8 @@ function taDraw() {
   g.save(); g.globalAlpha = xf.alpha; g.translate(it.x + xf.px + xf.dx, it.y + xf.py + xf.dy); g.rotate(xf.rot); g.scale(xf.sx, xf.sy); g.translate(-xf.px, -xf.py);
   const fr = it.animations && it.animations.default && it.animations.default.frames[0];
   const img = (fr && fr.img) || (it.tex && it.tex.all && it.tex.all.img);
-  if (img && img.complete !== false) g.drawImage(img, -it.w / 2, -it.h / 2, it.w, it.h);
+  if (it.isText) RT.drawTextItem(g, it, 0, 0);
+  else if (img && img.complete !== false) g.drawImage(img, -it.w / 2, -it.h / 2, it.w, it.h);
   else { g.fillStyle = '#6c7a99'; g.fillRect(-it.w / 2, -it.h / 2, it.w, it.h); }
   g.restore();
   g.strokeStyle = '#7fbf63'; g.lineWidth = 1.5 / sc;
@@ -4901,6 +5903,7 @@ function taTimeline() {
   g.strokeStyle = '#fff'; g.lineWidth = dpr; g.beginPath(); g.moveTo(X(taUI.t), 0); g.lineTo(X(taUI.t), h); g.stroke();
 }
 function taPivotScreen() {
+  if (taIsCam()) return null;
   const it = taUI.item, ta = it.techAnim, v = taUI.view; if (!v) return null;
   const xf = RT.evalTech(it, ta, taUI.t, RT.techSchedule(ta, it));
   return { x: v.ox + (it.x + xf.px + xf.dx) * v.sc, y: v.oy + (it.y + xf.py + xf.dy) * v.sc, xf };
@@ -4956,13 +5959,23 @@ function taZoomAt(sx, sy, f) {   // zoom quanh điểm (sx, sy) trên khung, gi�
   taUI.py = (v.H / 2 - (sy - wy * nsc)) / nsc - v.c0y;
   taDraw();
 }
+function taWatchGame() {   // nhấn giữ khung xem trước: chạy game với NV bị ẩn để xem animation trong game thật
+  const it = taUI.item; if (!it || State.playing) return;
+  taUI.playing = false;
+  const m = document.getElementById('taModal'); if (m) m.classList.remove('show');
+  play({ watch: it });
+  toast('Đang xem game (NV bị ẩn, khỏi cần vượt ải) · kéo màn hình để nhìn quanh · bấm Dừng để quay lại Animation', 'ok', 4200);
+}
 function taBindPreview(cv) {
-  const ptrs = new Map(); let lastTap = 0, moved = 0, pd = 0, lastMid = null, pivDrag = null;
+  const ptrs = new Map(); let lastTap = 0, moved = 0, pd = 0, lastMid = null, pivDrag = null, lpTimer = null;
+  const lpClear = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
   const pos = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / (r.width || 1), (e.clientY - r.top) * cv.height / (r.height || 1)]; };
   cv.addEventListener('pointerdown', (e) => {
     try { cv.setPointerCapture(e.pointerId); } catch (_) {}
     if (taUI.mode !== 'min' && ptrs.size === 0 && taPivotHit(pos(e))) { pivDrag = e.pointerId; return; }   // kéo điểm neo
     ptrs.set(e.pointerId, pos(e)); moved = 0;
+    lpClear();
+    if (ptrs.size === 1) lpTimer = setTimeout(() => { lpTimer = null; if (ptrs.size === 1 && moved < 8) { ptrs.clear(); taWatchGame(); } }, 600);
     if (ptrs.size === 2) { const a = Array.from(ptrs.values()); pd = Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]); lastMid = [(a[0][0] + a[1][0]) / 2, (a[0][1] + a[1][1]) / 2]; }
   });
   cv.addEventListener('pointermove', (e) => {
@@ -4973,11 +5986,12 @@ function taBindPreview(cv) {
     ptrs.set(e.pointerId, p);
     if (ptrs.size === 1) {
       moved += Math.abs(p[0] - prev[0]) + Math.abs(p[1] - prev[1]);
+      if (moved >= 8) lpClear();
       if (v && moved >= 8) { taUI.px -= (p[0] - prev[0]) / v.sc; taUI.py -= (p[1] - prev[1]) / v.sc; }
       taDraw();
     } else if (ptrs.size === 2 && v) {
       const a = Array.from(ptrs.values()), d = Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]), mid = [(a[0][0] + a[1][0]) / 2, (a[0][1] + a[1][1]) / 2];
-      moved += 99;
+      moved += 99; lpClear();
       if (pd > 0) taZoomAt(mid[0], mid[1], d / pd);
       const v2 = taUI.view;
       if (lastMid && v2) { taUI.px -= (mid[0] - lastMid[0]) / v2.sc; taUI.py -= (mid[1] - lastMid[1]) / v2.sc; }
@@ -4986,6 +6000,7 @@ function taBindPreview(cv) {
   });
   const end = (e) => {
     if (pivDrag === e.pointerId) { pivDrag = null; scheduleSave(); return; }
+    lpClear();
     const had = ptrs.delete(e.pointerId);
     if (ptrs.size < 2) { pd = 0; lastMid = null; }
     if (had && ptrs.size === 0 && moved < 8 && e.type === 'pointerup') {   // chạm 2 lần = phóng to / thu nhỏ khung xem trước
@@ -5052,6 +6067,7 @@ function taBindCurve(cv, st) {
   cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
 }
 function taDefaultTo(key, ta, it) {
+  if (it.kind === 'camera') { const d = { x: ta.space === 'abs' ? it.x + 100 : 100, y: ta.space === 'abs' ? it.y - 100 : -100, zoom: 1.5, rot: 10, fade: 1, letter: 0.12, shake: 4 }; return d[key] != null ? d[key] : 1; }
   if (key === 'sc') return 1.5;
   if (key === 'x') return ta.space === 'abs' ? it.x + 100 : 100;
   if (key === 'y') return ta.space === 'abs' ? it.y - 100 : -100;
@@ -5067,8 +6083,8 @@ function taStepForm(st, ta, it, box) {
   box.appendChild(row('Bắt đầu', selectInput(st.after.ref, [['start', 'Lúc kích hoạt chuỗi']].concat(others), v => { st.after.ref = v; taRender(); })));
   if (st.after.ref !== 'start') box.appendChild(row('…khi bước đó', selectInput(st.after.mode, [['end', 'KẾT THÚC'], ['start', 'BẮT ĐẦU']], v => { st.after.mode = v; taRefreshAll(); })));
   box.appendChild(row('Sau thêm (giây)', numInput(st.after.delay, v => { st.after.delay = Math.max(0, v); taRefreshAll(); }, 0.1, 0)));
-  box.appendChild(el('div', 'ev-hint', 'Thuộc tính cần đổi: tích để bật. "Từ" để trống = tiếp nối giá trị hiện tại.' + (ta.space === 'abs' ? ' (Toạ độ tuyệt đối)' : ' (Cộng thêm vào vị trí khối)')));
-  TA_PROPS.forEach(pp => {
+  box.appendChild(el('div', 'ev-hint', 'Thuộc tính cần đổi: tích để bật. "Từ" để trống = tiếp nối giá trị hiện tại.' + (ta.space === 'abs' ? ' (Toạ độ tuyệt đối)' : (taIsCam() ? ' (Cộng thêm vào vị trí camera đang bám)' : ' (Cộng thêm vào vị trí khối)'))));
+  (taIsCam() ? TA_CAM_PROPS : TA_PROPS).forEach(pp => {
     const key = pp[0], p = st.props[key];
     const r = el('div', 'row'); r.appendChild(el('span', null, pp[1]));
     const w = el('div'); w.style.cssText = 'display:flex;gap:4px;align-items:center;';
@@ -5120,6 +6136,34 @@ function taStepForm(st, ta, it, box) {
   [up, dn, dp, dl].forEach(b => bar.appendChild(b)); box.appendChild(bar);
 }
 function taCurveRefresh(st) { const cv = document.getElementById('taCurve'); if (cv) taCurve(cv, st); }
+function taPropRow(p, t, d) {   // 1 dòng thuộc tính: tích "đổi" rồi chỉnh giá trị
+  const key = d[0], type = d[2], cur = RT.getProp(t, key);
+  const q = p.props[key];
+  const wrap = el('div'); wrap.style.cssText = 'display:flex;gap:4px;align-items:center;flex:1 1 170px;min-width:0;';
+  const on = el('input'); on.type = 'checkbox'; on.checked = !!(q && q.on);
+  on.style.cssText = 'accent-color:#c9a55e;width:18px;height:18px;flex:0 0 auto;';
+  on.onchange = () => {
+    if (on.checked) p.props[key] = { on: true, mode: 'set', value: type === 'bool' ? (cur ? 'on' : 'off') : cur };
+    else delete p.props[key];
+    taRender(); scheduleSave();
+  };
+  wrap.appendChild(on);
+  if (q && q.on) {
+    if (type === 'num') {
+      const ms = selectInput(q.mode || 'set', [['set', '='], ['add', '+'], ['mul', '×']], v => { q.mode = v; q.value = v === 'set' ? cur : v === 'add' ? 0 : 1; taRender(); });
+      ms.style.cssText += 'flex:0 0 54px;';
+      wrap.appendChild(ms);
+      wrap.appendChild(numInput(q.value, v => q.value = v, 0.1));
+    } else if (type === 'bool') wrap.appendChild(selectInput(q.value || 'on', [['on', 'Bật'], ['off', 'Tắt'], ['toggle', 'Đảo']], v => q.value = v));
+    else wrap.appendChild(selectInput(q.value, d[3], v => q.value = v));
+  } else {
+    const o = d[3] && type === 'sel' ? d[3].find(x => x[0] === cur) : null;
+    const h = el('span', null, 'hiện tại: ' + (type === 'bool' ? (cur ? 'Bật' : 'Tắt') : o ? o[1] : (typeof cur === 'number' ? Math.round(cur * 100) / 100 : cur)));
+    h.style.cssText = 'flex:1;font-size:10px;color:#767064;';
+    wrap.appendChild(h);
+  }
+  return row(d[1], wrap);
+}
 function taRuleParams(r, ta, it, box) {
   const p = r.params;
   switch (r.action) {
@@ -5158,6 +6202,63 @@ function taRuleParams(r, ta, it, box) {
       box.appendChild(row('Thời gian (s)', numInput(p.duration, v => p.duration = Math.max(0.05, Math.min(5, v)), 0.05, 0.05, 5)));
       box.appendChild(row('Dạng sóng', selectInput(p.wave, [['sine', 'Sin'], ['square', 'Vuông'], ['sawtooth', 'Răng cưa'], ['triangle', 'Tam giác']], v => p.wave = v)));
       break;
+    case 'camFollow':
+      if (!p.value) p.value = 'off';
+      box.appendChild(row('Giá trị', selectInput(p.value, [['on', 'Bật bám'], ['off', 'Tắt bám (đứng yên)'], ['toggle', 'Đảo']], v => p.value = v)));
+      break;
+    case 'camTarget': {
+      const sp = State.items.filter(x => x.kind === 'sprite').map(x => [x.id, x.name]).concat([['', '(không NV nào — về giữa màn hình)']]);
+      if (!sp.some(o => o[0] === p.target)) p.target = sp[0][0];
+      box.appendChild(row('NV', selectInput(p.target, sp, v => p.target = v)));
+      break;
+    }
+    case 'camSmooth':
+      if (p.value == null) p.value = 1;
+      box.appendChild(row('Độ bám (1 = gốc)', numInput(p.value, v => p.value = Math.max(0.05, v), 0.1, 0.05)));
+      box.appendChild(el('div', 'ev-hint', 'Nhỏ hơn 1 = camera trễ/mượt hơn · lớn hơn 1 = bám sát hơn.'));
+      break;
+    case 'camBounds': {
+      if (!p.mode) p.mode = 'on';
+      if (p.x1 == null) { p.x1 = 0; p.y1 = 0; p.x2 = VW; p.y2 = VH; }
+      box.appendChild(row('Giới hạn', selectInput(p.mode, [['on', 'Bật'], ['off', 'Tắt']], v => { p.mode = v; taRender(); })));
+      if (p.mode === 'on') {
+        const g4 = el('div', 'grid4'); g4.style.gridTemplateColumns = 'minmax(0,1fr) minmax(0,1fr)';
+        [['x1', 'X trái'], ['y1', 'Y trên'], ['x2', 'X phải'], ['y2', 'Y dưới']].forEach(a => g4.appendChild(row(a[1], numInput(p[a[0]], v => p[a[0]] = v, 10))));
+        box.appendChild(g4);
+        const fit = el('button', 'btn-mini', 'Lấy theo toàn bộ khối/NV hiện có');
+        fit.onclick = () => {
+          if (!State.items.length) return;
+          let a = Infinity, b2 = Infinity, c = -Infinity, d = -Infinity;
+          for (const o of State.items) { const bb = RT.getBounds(o); a = Math.min(a, bb.x); b2 = Math.min(b2, bb.y); c = Math.max(c, bb.x + bb.w); d = Math.max(d, bb.y + bb.h); }
+          p.x1 = Math.round(a); p.y1 = Math.round(b2); p.x2 = Math.round(c); p.y2 = Math.round(d); taRender(); scheduleSave();
+        };
+        box.appendChild(fit);
+        box.appendChild(el('div', 'ev-hint', 'Camera không nhìn ra ngoài khung này (nếu khung nhỏ hơn màn hình thì camera đứng giữa khung).'));
+      }
+      break;
+    }
+    case 'setProps': {
+      const others = State.items.filter(x => x !== it).map(x => [x.id, (x.kind === 'sprite' ? 'NV: ' : 'Khối: ') + x.name]);
+      if (!others.length) { box.appendChild(el('div', 'ev-hint', 'Chưa có NV/Khối nào khác.')); break; }
+      if (!others.some(o => o[0] === p.target)) { p.target = others[0][0]; p.props = {}; }
+      if (!p.props) p.props = {};
+      if (p.dur == null) p.dur = 0;
+      const t = State.items.find(x => x.id === p.target);
+      box.appendChild(row('Đối tượng', selectInput(p.target, others, v => { p.target = v; p.props = {}; taRender(); })));
+      box.appendChild(row('Mượt trong (s)', numInput(p.dur, v => { p.dur = Math.max(0, v); taRefreshAll(); }, 0.1, 0)));
+      box.appendChild(el('div', 'ev-hint', 'Tích ô trước thuộc tính muốn đổi, không tích thì giữ nguyên. Mượt 0 giây = đổi ngay; thuộc tính kiểu số sẽ đổi dần nếu > 0. Bấm Dừng game thì mọi thay đổi được hoàn lại.'));
+      for (const g of RT.PROP_DEFS[t.kind]) {
+        const det = document.createElement('details');
+        const used = g[1].some(d => p.props[d[0]] && p.props[d[0]].on);
+        det.open = used || g[0].indexOf('Vị trí') === 0;
+        const sm = document.createElement('summary'); sm.textContent = g[0] + (used ? ' •' : '');
+        sm.style.cssText = 'cursor:pointer;font-size:11px;font-weight:800;color:#c9a55e;margin:6px 0 4px;';
+        det.appendChild(sm);
+        for (const d of g[1]) det.appendChild(taPropRow(p, t, d));
+        box.appendChild(det);
+      }
+      break;
+    }
     case 'startBlock': {
       const bl = State.items.filter(x => x.kind === 'block' && x !== it).map(x => [x.id, x.name]);
       if (!bl.length) box.appendChild(el('div', 'ev-hint', 'Chưa có khối nào khác.'));
@@ -5188,6 +6289,7 @@ function taRefWarnings(it, ta) {
   ta.rules.forEach(r => {
     const p = r.params || {};
     if (r.action === 'customAnim' && p.mode !== 'stop' && !(it.animations && it.animations['custom:' + p.name])) w.push('khối này chưa có animation tuỳ chỉnh "' + p.name + '"');
+    if (r.action === 'setProps' && !State.items.some(x => x.id === p.target && x !== it)) w.push('hành động "đổi thuộc tính" chưa chọn NV/Khối hợp lệ');
     if (r.action === 'startBlock' && !State.items.some(x => x.id === p.target && x.kind === 'block')) w.push('hành động "chạy khối khác" trỏ tới khối không tồn tại');
     if (r.action === 'var' && !(State.varDefs || []).some(d => d.name === p.name)) w.push('biến "' + p.name + '" chưa tồn tại');
   });
@@ -5224,7 +6326,7 @@ function taRender() {
   const add = (n) => body.appendChild(n);
   add(sectionHeader('Kích hoạt chuỗi'));
   add(row('Bật animation', checkbox(ta.enabled, v => ta.enabled = v)));
-  add(row('Kiểu kích hoạt', selectInput(ta.trigger.type, [['start', 'Khi bắt đầu game (có thể trễ N giây)'], ['touch', 'Khi người chơi chạm khối'], ['signal', 'Khi nhận tín hiệu'], ['button', 'Khi nhấn nút UI'], ['var', 'Khi biến thoả điều kiện']], v => { ta.trigger.type = v; taRender(); })));
+  add(row('Kiểu kích hoạt', selectInput(ta.trigger.type, [['start', 'Khi bắt đầu game (có thể trễ N giây)']].concat(taIsCam() ? [] : [['touch', 'Khi người chơi chạm khối']]).concat([['signal', 'Khi nhận tín hiệu'], ['button', 'Khi nhấn nút UI'], ['var', 'Khi biến thoả điều kiện']]), v => { ta.trigger.type = v; taRender(); })));
   if (ta.trigger.type === 'start') {
     add(row('Sau số giây kể từ khi bấm chạy game', numInput(ta.trigger.delay || 0, v => ta.trigger.delay = Math.max(0, v), 0.5, 0)));
     add(el('div', 'ev-hint', '0 = chạy ngay khi bắt đầu. Ví dụ 5 = chờ 5 giây sau khi bấm chạy rồi mới bắt đầu chuỗi.'));
@@ -5233,7 +6335,7 @@ function taRender() {
   if (ta.trigger.type === 'button') {
     const btns = State.ui.buttons || [];
     if (!btns.length) add(el('div', 'ev-hint', 'Chưa có nút tuỳ chỉnh. Tạo ở tab UI.'));
-    else { if (!btns.some(b => b.id === ta.trigger.button)) ta.trigger.button = btns[0].id; add(row('Nút', selectInput(ta.trigger.button, btns.map(b => [b.id, (b.label || 'Nút') + ' (' + b.key + ')']), v => ta.trigger.button = v))); }
+    else { if (!btns.some(b => b.id === ta.trigger.button)) ta.trigger.button = btns[0].id; add(row('Nút', selectInput(ta.trigger.button, btns.map(b => [b.id, (b.label || 'Nút') + ' (' + keyLabel(b.key) + ')']), v => ta.trigger.button = v))); }
   }
   if (ta.trigger.type === 'var') {
     const names = (State.varDefs || []).map(d => [d.name, d.name]);
@@ -5247,13 +6349,17 @@ function taRender() {
   add(sectionHeader('Lặp & toạ độ'));
   add(row('Lặp', selectInput(ta.repeat, [['none', 'Chạy 1 lần'], ['loop', 'Lặp lại'], ['pingpong', 'Đi rồi quay về (ping-pong)']], v => { ta.repeat = v; taRender(); })));
   if (ta.repeat !== 'none') add(row('Số lần (0 = vô hạn)', numInput(ta.count, v => ta.count = Math.max(0, Math.round(v)), 1, 0)));
-  add(row('Toạ độ', selectInput(ta.space, [['rel', 'Tương đối (cộng vào vị trí khối)'], ['abs', 'Tuyệt đối (toạ độ thế giới)']], v => {
+  add(row('Toạ độ', selectInput(ta.space, [['rel', taIsCam() ? 'Tương đối (cộng vào vị trí camera đang bám)' : 'Tương đối (cộng vào vị trí khối)'], ['abs', 'Tuyệt đối (toạ độ thế giới)']], v => {
     if (v !== ta.space) {   // đổi hệ toạ độ: quy đổi các giá trị X, Y đã nhập
       const k = v === 'abs' ? 1 : -1;
       ta.steps.forEach(st => { ['x', 'y'].forEach(ax => { const p = st.props[ax]; if (!p) return; const off = ax === 'x' ? it.x : it.y; if (p.from != null) p.from += k * off; p.to += k * off; }); });
       ta.space = v; taRender(); taDraw();
     }
   })));
+  if (taIsCam()) {
+    add(row('Màu fade', colorInput(ta.fadeColor || '#000000', v => { ta.fadeColor = v; taDraw(); })));
+    add(el('div', 'ev-hint', 'Fade màn hình phủ lên cảnh game (không phủ lên nút điều khiển). Viền điện ảnh là 2 thanh đen trên/dưới, 0.12 = mỗi thanh cao 12% màn hình.'));
+  } else {
   add(row('Chở nhân vật đứng trên khối', checkbox(ta.carry !== false, v => ta.carry = v)));
   add(el('div', 'ev-hint', 'Tích: nhân vật đứng trên khối sẽ di chuyển (và xoay) theo khối. Bỏ tích: khối trượt đi, nhân vật đứng yên.'));
   add(sectionHeader('Điểm neo & hitbox'));
@@ -5261,6 +6367,7 @@ function taRender() {
   add(el('div', 'ev-hint', 'Điểm xoay và phóng to. 0,0 = tâm khối · -100% = mép trái/trên · +100% = mép phải/dưới. Gõ số lớn hơn (tới ±500) để đặt trục ngoài khối. Kéo chấm đỏ trong khung xem trước cũng được.'));
   add(row('Hitbox đổi theo phóng to', checkbox(ta.hitScale !== false, v => ta.hitScale = v)));
   add(row('Hitbox xoay theo khối', checkbox(ta.hitRot !== false, v => ta.hitRot = v)));
+  }
   add(sectionHeader('Các bước animation (' + ta.steps.length + ')'));
   const sc = RT.techSchedule(ta, taUI.item);
   ta.steps.forEach((st, i) => {
@@ -5277,14 +6384,14 @@ function taRender() {
   add(sectionHeader('Biến / Hành động theo bước'));
   ta.rules.forEach((r, i) => {
     const c = el('div'); c.style.cssText = 'border:1px solid #2e3648;padding:6px;margin-bottom:6px;';
-    const aName = (x) => { const a = TA_ACTIONS.find(y => y[0] === x.action); return a ? a[1] : x.action; };
+    const aName = (x) => { const a = taAllActs().find(y => y[0] === x.action); return a ? a[1] : x.action; };
     const srcOpts = ta.steps.map(x => ['step:' + x.id, 'Bước: ' + x.name]).concat(ta.rules.filter(x => x !== r).map(x => ['rule:' + x.id, 'Hành động #' + (ta.rules.indexOf(x) + 1) + ': ' + aName(x)]));
     const cur = (r.after && r.after.kind === 'rule') ? 'rule:' + r.after.ref : 'step:' + r.step;
     c.appendChild(el('div', 'ev-hint', 'Hành động #' + (i + 1) + ': ' + aName(r)));
     c.appendChild(row('Gắn vào', selectInput(cur, srcOpts, v => { if (v.indexOf('rule:') === 0) r.after = { kind: 'rule', ref: v.slice(5) }; else { r.after = null; r.step = v.slice(5); } taRender(); })));
     c.appendChild(row('Thời điểm', selectInput(r.when, [['end', 'KẾT THÚC'], ['start', 'BẮT ĐẦU']], v => { r.when = v; taRefreshAll(); })));
     c.appendChild(row('Sau thêm (giây)', numInput(r.delay, v => { r.delay = Math.max(0, v); taRefreshAll(); }, 0.1, 0)));
-    c.appendChild(row('Thì', selectInput(r.action, TA_ACTIONS, v => { r.action = v; r.params = {}; taRender(); })));
+    c.appendChild(row('Thì', selectInput(r.action, taActs(), v => { r.action = v; r.params = {}; taRender(); })));
     taRuleParams(r, ta, it, c);
     const dl = el('button', 'btn-mini danger', 'Xoá hành động');
     dl.onclick = () => { const first = ta.steps[0] ? ta.steps[0].id : ''; ta.rules.forEach(x => { if (x.after && x.after.ref === r.id) { x.after = null; x.step = r.step || first; } }); ta.rules.splice(i, 1); taRender(); scheduleSave(); };
@@ -5322,7 +6429,7 @@ function openTechModal(item) {
       '<button id="taZoomOut" class="btn">−</button><button id="taZoomIn" class="btn">+</button><button id="taFit" class="btn">Vừa</button>' +
       '<button id="taSizeBtn" class="btn">Phóng to</button><button id="taMinBtn" class="btn">Thu gọn</button></div>' +
       '<canvas id="taTL" width="640" height="36"></canvas>' +
-      '<div id="taHint" style="font-size:11px;opacity:.7;margin-top:4px;">Chạm 2 lần vào khung xem trước để phóng to/thu nhỏ · kéo: di chuyển · lăn chuột / chụm 2 ngón: zoom · "Thu gọn": đưa khung lên góc trên · thanh dưới: dòng thời gian (thanh xanh = bước, tam giác = hành động)</div></div>' +
+      '<div id="taHint" style="font-size:11px;opacity:.7;margin-top:4px;">Chạm 2 lần vào khung xem trước để phóng to/thu nhỏ · kéo: di chuyển · lăn chuột / chụm 2 ngón: zoom · "Thu gọn": đưa khung lên góc trên · thanh dưới: dòng thời gian (thanh xanh = bước, tam giác = hành động) · NHẤN GIỮ khung xem trước ~0.6s = chạy thử trong game (NV bị ẩn, khỏi cần vượt ải)</div></div>' +
       '<div id="taBody"></div><div class="modal-actions"><button id="btnTaClose" class="btn primary">Xong</button></div></div>';
     document.body.appendChild(m);
     document.getElementById('btnTaClose').onclick = closeTech;
@@ -5353,6 +6460,7 @@ function openTechModal(item) {
     window.addEventListener('resize', () => { if (m.classList.contains('show')) taApplySize(); });
   }
   document.getElementById('taPlay').textContent = 'Phát';
+  const hh = m.querySelector('#taHead h3'); if (hh) hh.textContent = item.kind === 'camera' ? 'Animation Camera' : 'Animation Kỹ Thuật';
   taRender(); m.classList.add('show'); taApplySize();
 }
 
@@ -5398,6 +6506,12 @@ function openProjectsModal() {
   rb.appendChild(row('Độ phân giải', selectInput(String(State.res.scale), [['1', '640x360 (1x)'], ['2', '1280x720 (2x)'], ['3', '1920x1080 (3x)'], ['4', '2560x1440 (4x)']], v => { State.res.scale = +v; scheduleSave(); })));
   rb.appendChild(row('Pixel art (không làm mịn ảnh)', checkbox(!!State.res.pixel, v => { State.res.pixel = v; scheduleSave(); })));
   rb.appendChild(row('Animation lật nhân vật khi đổi hướng', checkbox(!!State.opts.turnAnim, v => { State.opts.turnAnim = v; scheduleSave(); })));
+  rb.appendChild(row('Gộp W/H thành 1 mục độ to/nhỏ (%) theo ảnh gốc', checkbox(!!State.opts.unifiedSize, v => {
+    State.opts.unifiedSize = v;
+    if (v) for (const it of State.items) applyUnified(it, true);   // giữ nguyên kích thước hiện tại, đổi sang %
+    renderInspector(); scheduleSave();
+  })));
+  rb.appendChild(el('div', 'ev-hint', 'Bật: NV/Khối có ảnh chỉ còn 1 ô độ to/nhỏ (%), W/H tự theo kích thước gốc của ảnh (giữ tỉ lệ ảnh, nên H có thể đổi nhẹ nếu trước đó không đúng tỉ lệ). Chưa có ảnh thì giữ W/H.'));
   rb.appendChild(row('Vật lý cố định 60Hz (khuyến nghị)', checkbox(State.opts.fixedStep !== false, v => { State.opts.fixedStep = v; scheduleSave(); })));
   rb.appendChild(el('div', 'ev-hint', 'Bật: nhảy, đạn, animation chạy đúng tốc độ như nhau trên máy yếu lẫn máy mạnh. Tắt = cách cũ (phụ thuộc FPS của máy).'));
   rb.appendChild(row('Giảm hiệu ứng (máy yếu)', checkbox(!!State.opts.lowFx, v => { State.opts.lowFx = v; scheduleSave(); })));
@@ -5528,12 +6642,14 @@ const Exporter = (function () {
     L.push('window.addEventListener("orientationchange",function(){setTimeout(fit,250);});');
     L.push('fit();');
 
+    L.push('var skipMenu = false; try { skipMenu = sessionStorage.getItem("mnhr_skip") === "1"; sessionStorage.removeItem("mnhr_skip"); } catch(e){}');
     L.push('var state = { items: [], playing: true, keys: {}, time: 0,');
     L.push('camera: {x:VW/2,y:VH/2}, projectiles: [],');
     L.push('particles: [], floatingTexts: [], vars: RT.initVars(data.varDefs||[]),');
     L.push('shakeScreen: {intensity:0, timeLeft:0, duration:0.001},');
-    L.push('ui: data.ui || RT.defaultUI(), showMenu: !!(data.ui && data.ui.mainMenu && data.ui.mainMenu.enabled) };');
+    L.push('ui: RT.normalizeUI(data.ui), camAnim: data.camAnim || null };');
     L.push('state.opts = data.opts || {};');
+    L.push('state.screen = RT.initialScreen(state.ui, skipMenu); state._scrT = 0; state._overT = 0;');
     L.push('state.bgmCtl = RT.createBGM((data.music && data.music.tracks) || []);');
     L.push('function unlockAudio(){ state.bgmCtl.unlock(); }');
     L.push('window.addEventListener("pointerdown", unlockAudio); window.addEventListener("keydown", unlockAudio);');
@@ -5566,7 +6682,7 @@ const Exporter = (function () {
     L.push('      kind:"sprite", id:d.id, name:d.name,');
     L.push('      x:d.x, y:d.y, w:d.w, h:d.h,');
     L.push('      hb:d.hb, hitboxes:hitboxes, events:events,');
-    L.push('      control:d.control, camera:!!d.camera, hpMode:d.hpMode||"default",');
+    L.push('      control:d.control, camera:!!d.camera, hpMode:d.hpMode||"default", hpBar:d.hpBar||null,');
     L.push('      animations: animations,');
     L.push('      shoot: { enabled:!!sh.enabled, dir:sh.dir||"forward",');
     L.push('        offsetX:sh.offsetX||0, offsetY:sh.offsetY||0, delay:sh.delay||0,');
@@ -5596,7 +6712,7 @@ const Exporter = (function () {
     L.push('    if (!blAnims.default) blAnims.default = { frames: [], fps: 8, loop: true };');
     L.push('    var blHitboxes = (d.hitboxes||[]).map(function(h){return {ox:h.ox,oy:h.oy,w:h.w,h:h.h};});');
     L.push('    state.items.push({kind:"block", id:d.id, name:d.name,');
-    L.push('      x:d.x, y:d.y, w:d.w, h:d.h, solid:d.solid, hazard:d.hazard, tex:tex,');
+    L.push('      x:d.x, y:d.y, w:d.w, h:d.h, solid:d.solid, hazard:d.hazard, hazardDmg:d.hazardDmg, isText:!!d.isText, txt:d.txt||null, _twT:d.isText?0:null, tex:tex,');
     L.push('      hitboxes: blHitboxes,');
     L.push('      animations: blAnims, techAnim: d.techAnim || null,');
     L.push('      _animFrame:0, _animTime:0});');
@@ -5618,6 +6734,11 @@ const Exporter = (function () {
     L.push('      for (var ak3 in it.animations) { (function(an3){ an3.frames.forEach(function(f){ total++; loadImg(f.url,function(img){ f.img=img; tick(); }); }); })(it.animations[ak3]); }');
     L.push('    }');
     L.push('  });');
+    L.push('  var uiB = []; for (var uk in state.ui.layout) { var ub0 = state.ui.layout[uk]; if (ub0 && ub0.imgs) uiB.push(ub0); }');
+    L.push('  (state.ui.buttons||[]).forEach(function(b){ if (b.imgs) uiB.push(b); });');
+    L.push('  uiB.forEach(function(b){ ["up","down"].forEach(function(st){ var e=b.imgs[st]; if (e && e.url) { total++; loadImg(e.url,function(img){ e.img=img; tick(); }); } }); });');
+    L.push('  (data.fonts||[]).forEach(function(f){ total++; try { var ff=new FontFace("mnhr_"+f.id, "url("+JSON.stringify(f.url)+")"); ff.load().then(function(){ document.fonts.add(ff); tick(); }, function(){ tick(); }); } catch(e){ tick(); } });');
+    L.push('  RT.screenFrames(state.ui).forEach(function(f){ total++; loadImg(f.url,function(img){ f.img=img; tick(); }); });');
     L.push('  if (total===0) cb();');
     L.push('}');
 
@@ -5634,8 +6755,8 @@ const Exporter = (function () {
 
     L.push('canvas.addEventListener("pointerdown", function(e){');
     L.push('  e.preventDefault();');
-    L.push('  if (state.showMenu) { state.showMenu = false; state.bgmCtl.trigger("start"); return; }');
     L.push('  var p = getP(e);');
+    L.push('  if (RT.screenOn(state)) { RT.screenPointer(state, "down", p); try { canvas.setPointerCapture(e.pointerId); } catch(_){} return; }');
     L.push('  var key = RT.hitUIButton(p, state.ui);');
     L.push('  if (key === "__joy__") {');
     L.push('    joystick.active = true; joystick.pointerId = e.pointerId;');
@@ -5648,7 +6769,6 @@ const Exporter = (function () {
     L.push('});');
 
     L.push('canvas.addEventListener("pointermove", function(e){');
-    L.push('  if (state.showMenu) return;');
     L.push('  var p = getP(e);');
     L.push('  if (joystick.active && e.pointerId === joystick.pointerId) {');
     L.push('    var L = state.ui.layout.joyBase;');
@@ -5665,6 +6785,7 @@ const Exporter = (function () {
     L.push('});');
 
     L.push('function up(e){');
+    L.push('  if (RT.screenOn(state)) { var act = RT.screenPointer(state, "up", getP(e)); if (act === "restart" || act === "menu") { try { if (act === "restart") sessionStorage.setItem("mnhr_skip", "1"); } catch(_){} location.reload(); } return; }');
     L.push('  if (joystick.active && e.pointerId === joystick.pointerId) {');
     L.push('    joystick.active = false; joystick.pointerId = null;');
     L.push('    state.keys["_joy_active"]=false; state.keys["_joy_x"]=0; state.keys["_joy_y"]=0;');
@@ -5687,9 +6808,10 @@ const Exporter = (function () {
     L.push('function loop(t){ try {');
     L.push('  if (!lastT) lastT = t;');
     L.push('  var raw = (t-lastT)/1000; lastT = t; if (raw < 0) raw = 0;');
-    L.push('  RT.runFixed(state, raw, function(dt){');
+    L.push('  RT.updateScreens(state, raw);');
+    L.push('  if (RT.worldRuns(state)) RT.runFixed(state, raw, function(dt){');
     L.push('    RT.snapshotPrev(state);');
-    L.push('    if (!state.showMenu) {');
+    L.push('    {');
     L.push('      state.time += dt;');
     L.push('      RT.updateTechAnims(state, dt);');
     L.push('      if (customControl) { try { customControl(state, state.keys, dt, RT, VW, VH); } catch(e){} }');
@@ -5703,15 +6825,7 @@ const Exporter = (function () {
     L.push('      RT.updateFloatingTexts(state, dt);');
     L.push('      RT.updateShake(state, dt);');
     L.push('      RT.updateCamera(state, dt);');
-    L.push('    } else {');
-    L.push('      for (var i2=0;i2<state.items.length;i2++){');
-    L.push('        var it2 = state.items[i2];');
-    L.push('        if (it2.kind === "sprite") RT.updateItem(state, it2, dt, {});');
-    L.push('        else if (it2.kind === "block") RT.updateBlock(it2, dt);');
-    L.push('      }');
-    L.push('      RT.updateParticles(state, dt);');
-    L.push('      RT.updateFloatingTexts(state, dt);');
-    L.push('      RT.updateShake(state, dt);');
+    L.push('      RT.updateCamAnim(state, dt);');
     L.push('    }');
     L.push('  });');
     L.push('  RT.updateBGM(state, raw);');
@@ -5722,7 +6836,7 @@ const Exporter = (function () {
     L.push('  requestAnimationFrame(loop);');
     L.push('}');
 
-    L.push('loadAll(function(){ state.bgmCtl.trigger(state.showMenu?"menu":"start"); requestAnimationFrame(loop); });');
+    L.push('loadAll(function(){ if (state.screen === "play") state.bgmCtl.trigger("start"); requestAnimationFrame(loop); });');
     L.push('})();');
     L.push('<\/script>');
     L.push('</body></html>');
@@ -5764,7 +6878,15 @@ const Exporter = (function () {
       for (const k in (it.tex || {})) conv(it.tex[k]);
       if (it.shoot) conv(it.shoot);
     }
+    if (out.ui) Object.values(out.ui.layout || {}).concat(out.ui.buttons || []).forEach(b => { if (b && b.imgs) { conv(b.imgs.up); conv(b.imgs.down); } });
+    if (out.ui) RT.screenFrames(out.ui).forEach(conv);
     ((out.music && out.music.tracks) || []).forEach(conv);
+    (out.fonts || []).forEach((f, i) => {
+      if (!f || typeof f.url !== 'string' || f.url.indexOf('data:') !== 0) return;
+      const d = dataUrlToBytes(f.url); if (!d) return;
+      const path = 'assets/fonts/font_' + String(i + 1).padStart(3, '0') + '.' + (f.ext === 'otf' ? 'otf' : 'ttf');
+      files[path] = d.bytes; f.url = path;
+    });
     return { data: out, files };
   }
   function buildPackage(data, customCode) {
@@ -5886,7 +7008,7 @@ const Exporter = (function () {
       m.addEventListener('click', (e) => { if (e.target === m) m.classList.remove('show'); });
     });
   }
-  return { showExportDialog, buildHTML, buildPackage, makeZip, crc32, bind };
+  return { showExportDialog, buildHTML, buildPackage, makeZip, crc32, bind, extractAssets };
 })();
 
 /* ============================================================
@@ -5904,6 +7026,11 @@ async function init() {
   document.getElementById('btnAddSprite').onclick  = addSprite;
   document.getElementById('btnAddBot').onclick     = addBot;
   document.getElementById('btnAddBlock').onclick   = addBlock;
+  if (!document.getElementById('btnAddText')) {   // nút ＋ TEXT nằm ngay sau ＋ KHỐI
+    const tb = document.getElementById('btnAddBlock').cloneNode(false); tb.id = 'btnAddText'; tb.innerHTML = '＋<span>TEXT</span>';
+    document.getElementById('btnAddBlock').insertAdjacentElement('afterend', tb);
+  }
+  document.getElementById('btnAddText').onclick    = addText;
   document.getElementById('btnQuickBlock').onclick = addBlock;
   document.getElementById('btnPlay').onclick       = play;
   document.getElementById('btnStop').onclick       = stop;
