@@ -9,7 +9,13 @@ window.MNHR = (function () {
    MINI RUNTIME — self-contained (embedded verbatim in export)
    ============================================================ */
 function MiniRuntime() {
-  const VW = 640, VH = 360;
+  let VW = 640, VH = 360;
+  function viewDims(aw, ah) {   // tỉ lệ khung game aw:ah → kích thước thế giới (cạnh ngắn = 360)
+    let r = (+aw > 0 && +ah > 0) ? aw / ah : 16 / 9;
+    r = Math.max(0.25, Math.min(4, r));
+    return r >= 1 ? { vw: Math.round(360 * r), vh: 360 } : { vw: 360, vh: Math.round(360 / r) };
+  }
+  function setView(w, h) { if (isFinite(+w) && isFinite(+h) && w >= 90 && h >= 90 && w <= 1440 && h <= 1440) { VW = Math.round(w); VH = Math.round(h); } else { VW = 640; VH = 360; } }
   const BASE_SPEED = 2.6, BASE_JUMP = 9.2, BASE_GRAVITY = 0.55;
   const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 
@@ -29,19 +35,36 @@ function MiniRuntime() {
     const fr = m.frames.filter(f => f && typeof f.url === 'string' && f.url).map(f => ({ url: f.url, img: f.img || null }));
     return fr.length ? { frames: fr, fps: Math.max(0.1, Math.min(60, +m.fps || 8)), loop: m.loop !== false } : null;
   }
-  function defaultScreens() { return { menu: { enabled: false, bg: null, objects: [] }, over: { enabled: false, delay: 1, bg: null, objects: [] } }; }
+  function defaultScreens() { return { menu: { enabled: false, bg: null, music: [], objects: [] }, over: { enabled: false, delay: 1, bg: null, music: [], objects: [] } }; }
+  function normMusicList(a) {   // nhạc phát khi ở màn hình Menu / Game Over
+    return (Array.isArray(a) ? a : []).filter(t => t && typeof t.url === 'string' && t.url).map((t, i) => ({ id: String(t.id || ('m' + i)), name: String(t.name || 'Nhạc'), url: t.url,
+      volume: Math.max(0, Math.min(1, t.volume != null && isFinite(+t.volume) ? +t.volume : 0.8)), loop: t.loop === 'count' ? 'count' : 'infinite', loopCount: Math.max(1, Math.round(+t.loopCount || 1)),
+      fadeIn: Math.max(0, +t.fadeIn || 0), fadeOut: Math.max(0, +t.fadeOut || 0) }));
+  }
+  function normScrBlock(b, i) {   // "khối" đặt trên màn hình Menu / Game Over (thuộc tính như khối thường, trừ vật lý)
+    const n = (v, d) => isFinite(+v) && v !== null && v !== '' ? +v : d;
+    const media = (a) => normMedia(a) || { frames: [], fps: Math.max(0.1, Math.min(60, +(a && a.fps) || 8)), loop: !a || a.loop !== false };
+    const o = { id: String(b.id || ('o' + i)), type: 'block', kind: 'block', name: String(b.name || 'Khối'),
+      x: n(b.x, VW / 2), y: n(b.y, VH / 2), w: b.w > 0 ? +b.w : 100, h: b.h > 0 ? +b.h : 60, solid: false, hazard: false, hazardDmg: 0, hitboxes: [],
+      isText: !!b.isText, txt: b.txt ? JSON.parse(JSON.stringify(b.txt)) : null, animations: { default: media(b.animations && b.animations.default) },
+      tex: {}, techAnim: b.techAnim ? JSON.parse(JSON.stringify(b.techAnim)) : null, _animFrame: 0 };
+    if (b.sizePct > 0) o.sizePct = +b.sizePct;
+    for (const k of ['all', 'top', 'bottom', 'left', 'right']) { const e = b.tex && b.tex[k]; o.tex[k] = (e && typeof e.url === 'string' && e.url) ? { url: e.url, img: e.img || null } : null; }
+    return o;
+  }
   function normScreens(S) {
     S = (S && typeof S === 'object') ? S : {};
     const num = (v, d) => isFinite(+v) && v !== null && v !== '' ? +v : d, out = {};
     for (const k of ['menu', 'over']) {
       const o = S[k] || {};
-      out[k] = { enabled: !!o.enabled, bg: normMedia(o.bg), objects: (Array.isArray(o.objects) ? o.objects : []).map((b, i) => {
+      out[k] = { enabled: !!o.enabled, bg: normMedia(o.bg), music: normMusicList(o.music), objects: (Array.isArray(o.objects) ? o.objects : []).map((b, i) => {
+        if (b && b.type === 'block') return normScrBlock(b, i);
         const isBtn = !!b && b.type === 'button';
         const r = { id: String((b && b.id) || ('o' + i)), type: isBtn ? 'button' : 'image', x: num(b && b.x, VW / 2), y: num(b && b.y, VH / 2),
           w: b && b.w > 0 ? +b.w : (isBtn ? 150 : 100), h: b && b.h > 0 ? +b.h : (isBtn ? 46 : 100) };
         if (isBtn) Object.assign(r, { shape: UI_SHAPES.indexOf(b.shape) >= 0 ? b.shape : 'round', label: b.label != null ? String(b.label) : 'Nút',
           action: SCR_ACTIONS.indexOf(b.action) >= 0 ? b.action : 'start', size: Math.max(6, Math.min(120, +b.size || 18)),
-          color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#ffffff', fontId: b.fontId ? String(b.fontId) : '',
+          color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#ffffff', fontId: b.fontId ? String(b.fontId) : '', labelOnImg: !!b.labelOnImg,
           imgs: { up: normMedia(b.imgs && b.imgs.up), down: normMedia(b.imgs && b.imgs.down) } });
         else r.media = normMedia(b && b.media);
         return r;
@@ -58,6 +81,7 @@ function MiniRuntime() {
       for (const o of sc.objects || []) {
         if (o.media) out.push(...o.media.frames);
         if (o.imgs) { if (o.imgs.up) out.push(...o.imgs.up.frames); if (o.imgs.down) out.push(...o.imgs.down.frames); }
+        if (o.type === 'block') { for (const a in (o.animations || {})) out.push(...o.animations[a].frames); for (const q in (o.tex || {})) if (o.tex[q]) out.push(o.tex[q]); }
       }
     }
     return out;
@@ -1425,7 +1449,10 @@ function MiniRuntime() {
       const other = state.items[i];
       if (other === it || other.kind !== 'block' || other._dead) continue;
       const ob = getHitboxes(other);
-      if (other.hazard && it.hp > 0 && anyHitboxOverlap(getHitboxes(it), ob)) damage(state, it, other.hazardDmg != null ? other.hazardDmg : 10);
+      if (other.hazard && it.hp > 0) {   // khối vừa rắn vừa gây sát thương (gai trên nền): chạm mép cũng bị dính (nới 2px)
+        const hb = getHitboxes(it), hz = other.solid ? hb.map(q => q.poly ? q : { x: q.x - 2, y: q.y - 2, w: q.w + 4, h: q.h + 4 }) : hb;
+        if (anyHitboxOverlap(hz, ob)) damage(state, it, other.hazardDmg != null ? other.hazardDmg : 10);
+      }
       if (!other.solid || !anyHitboxOverlap(mine, ob)) continue;
       if (axis === 'x') {
         const slope = it._onGround && ob.some(q => q.poly);   // leo dốc nhẹ của khối xoay: nâng lên thay vì chặn ngang
@@ -2174,6 +2201,23 @@ function MiniRuntime() {
     const f = m.frames[i];
     return (f && f.img && f.img.naturalWidth > 0) ? f.img : null;
   }
+  function drawScrBlock(ctx, o, t) {   // khối trên màn hình: animation ảnh + Animation Kỹ Thuật chạy từ lúc màn hình hiện
+    const an = o.animations && o.animations.default;
+    if (an && an.frames && an.frames.length) { const n = an.frames.length, i = Math.floor(Math.max(0, t) * (an.fps || 8)); o._animFrame = an.loop === false ? Math.min(i, n - 1) : i % n; }
+    if (o.isText) o._twT = (o.txt && +o.txt.speed > 0) ? Math.max(0, t) : null;
+    o._xf = null;
+    const ta = o.techAnim;
+    if (ta && ta.enabled && ta.steps && ta.steps.length) {
+      const sc = techSchedule(ta, o), T = Math.max(0.0001, sc.total), dl = (ta.trigger && ta.trigger.type === 'start') ? Math.max(0, +ta.trigger.delay || 0) : 0, e = t - dl;
+      if (e >= 0) {
+        const lp = ta.repeat || 'none', cnt = Math.max(0, Math.round(ta.count || 0)); let tt;
+        if (lp === 'none') tt = Math.min(e, T);
+        else { const per = lp === 'pingpong' ? 2 * T : T, cyc = Math.floor(e / per); if (cnt > 0 && cyc >= cnt) tt = lp === 'pingpong' ? 0 : T; else { const u = e - cyc * per; tt = (lp === 'pingpong' && u > T) ? 2 * T - u : u; } }
+        o._xf = evalTech(o, ta, tt, sc);
+      }
+    }
+    drawBlock(ctx, o, false);
+  }
   function drawScreen(ctx, scr, t, pressedId, dim) {   // nền (phủ kín, giữ tỉ lệ ảnh) + các vật thể / nút
     if (!scr) return;
     ctx.save();
@@ -2186,16 +2230,21 @@ function MiniRuntime() {
     for (const o of scr.objects || []) {
       if (o.type === 'button') {
         const pressed = pressedId === o.id, m = pressed ? (o.imgs.down || o.imgs.up) : (o.imgs.up || o.imgs.down), im = mediaImg(m, t);
-        if (im) drawBtnImg(ctx, o, im);
-        else {
-          btnPath(ctx, o);
-          ctx.fillStyle = pressed ? 'rgba(124,92,255,.85)' : 'rgba(255,255,255,.16)'; ctx.fill();
-          ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+        const lbl = () => {
           ctx.fillStyle = o.color || '#ffffff';
           ctx.font = 'bold ' + (o.size || 18) + 'px ' + (o.fontId ? '"mnhr_' + o.fontId + '",' : '') + 'system-ui,sans-serif';
           ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
           ctx.fillText(o.label || '', o.x, o.y + 1);
+        };
+        if (im) { drawBtnImg(ctx, o, im); if (o.labelOnImg && o.label) lbl(); }
+        else {
+          btnPath(ctx, o);
+          ctx.fillStyle = pressed ? 'rgba(124,92,255,.85)' : 'rgba(255,255,255,.16)'; ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+          lbl();
         }
+      } else if (o.type === 'block') {
+        drawScrBlock(ctx, o, t);
       } else {
         const im = mediaImg(o.media, t);
         if (im) drawBtnImg(ctx, o, im);
@@ -2217,7 +2266,24 @@ function MiniRuntime() {
         if (state._overT >= (S.over.delay != null ? S.over.delay : 1)) { state.screen = 'over'; state._scrT = 0; state._scrDown = null; }
       } else state._overT = 0;
     }
+    screenMusicTick(state);
   }
+  function screenMusicTick(state) {   // phát nhạc của màn hình đang hiện, dừng (fade out) khi rời màn hình
+    const S = state.ui.screens, M = state._sm || (state._sm = { cur: null, c: {} });
+    const want = state.screen === 'menu' ? 'menu' : state.screen === 'over' ? 'over' : null;
+    if (want !== M.cur) {
+      if (M.cur && M.c[M.cur]) M.c[M.cur].trigger('start');   // nhạc màn hình có stopMode 'onPlay' → fade out rồi dừng
+      M.cur = want;
+      if (want && S[want].enabled && S[want].music && S[want].music.length) {
+        if (M.c[want]) M.c[want].stopAll();
+        M.c[want] = createBGM(S[want].music.map(t => Object.assign({}, t, { startOn: 'screen', delay: 0, stopMode: 'onPlay' })));
+        M.c[want].trigger('screen');
+      }
+    }
+    for (const k in M.c) M.c[k].update();
+  }
+  function unlockScreenMusic(state) { const M = state._sm; if (M) for (const k in M.c) M.c[k].unlock(); }
+  function stopScreenMusic(state) { const M = state._sm; if (M) for (const k in M.c) M.c[k].stopAll(); state._sm = null; }
   function screenPointer(state, kind, p) {   // 'down' / 'up' → trả về hành động cần máy chủ làm ('restart' | 'menu') hoặc 'start'
     const scr = state.screen === 'menu' ? state.ui.screens.menu : (state.screen === 'over' ? state.ui.screens.over : null);
     if (!scr) return null;
@@ -2262,9 +2328,9 @@ function MiniRuntime() {
     } else ctx.translate(VW/2 - cam.x, VH/2 - cam.y);
     if (editor) drawGrid(ctx, cam.x, cam.y);
 
-    for (const it of state.items) if (it.kind === 'block' && !it._dead) drawBlock(ctx, it, editor);
-    for (const it of state.items) {
-      if (it.kind === 'sprite' && !state.watch) {
+    for (const it of state.items) {   // thứ tự trong danh sách thẻ = thứ tự vẽ (cuối cùng nằm trên cùng), mọi loại đều đè lên nhau được
+      if (it.kind === 'block') { if (!it._dead) drawBlock(ctx, it, editor); }
+      else if (it.kind === 'sprite' && !state.watch) {
         drawSprite(ctx, it);
         if ((it.hpMode === 'bar' || it.hpMode === 'fixed') && !it._dead) drawHPBar(ctx, it);
       }
@@ -2341,10 +2407,10 @@ function MiniRuntime() {
   }
 
   return {
-    VW, VH,
+    get VW() { return VW; }, get VH() { return VH; }, viewDims, setView,
     BASE_SPEED, BASE_JUMP, BASE_GRAVITY,
     getProp, PROP_DEFS, evalCam, updateCamAnim,
-    defaultUI, normalizeUI, defaultScreens, screenFrames, drawScreen, screenOn, worldRuns, initialScreen, updateScreens, screenPointer, UI_MAIN, UI_MAIN_DEF, btnPath, hitBtn, btnImg, drawBtnImg,
+    defaultUI, normalizeUI, defaultScreens, screenFrames, unlockScreenMusic, stopScreenMusic, drawScreen, screenOn, worldRuns, initialScreen, updateScreens, screenPointer, UI_MAIN, UI_MAIN_DEF, btnPath, hitBtn, btnImg, drawBtnImg,
     getBounds, getHitboxes, aabb, damage,
     resolveCollisions, updateItem, updateBlock,
     updateProjectiles, updateCamera,
@@ -2503,7 +2569,7 @@ const Projects = (function () {
    EDITOR
    ============================================================ */
 const RT = MiniRuntime();
-const VW = RT.VW, VH = RT.VH;
+let VW = RT.VW, VH = RT.VH;
 const uid = () => 'x' + Math.random().toString(36).slice(2, 9);
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 
@@ -2523,6 +2589,7 @@ const State = {
   floatingTexts: [],
   shakeScreen: { intensity: 0, timeLeft: 0, duration: 0.001 },
   currentProjectId: null,
+  aspect: { w: 16, h: 9 },
   tab: 'scene',
   ui: RT.defaultUI(),
   camAnim: null,
@@ -2562,10 +2629,17 @@ function pickFiles(opts) {
       resolve(files || []);
     };
     input.addEventListener('change', () => finish(Array.from(input.files || [])));
-    const onFocus = () => setTimeout(() => {
+    input.addEventListener('cancel', () => finish([]));
+    const onFocus = () => {   // trình duyệt cũ không có sự kiện 'cancel': chờ lâu (file nặng, điện thoại chép file chậm) rồi mới coi là huỷ
       window.removeEventListener('focus', onFocus);
-      if (!settled) finish([]);
-    }, 400);
+      let waited = 0;
+      const poll = setInterval(() => {
+        if (settled) { clearInterval(poll); return; }
+        waited += 500;
+        if (input.files && input.files.length) { clearInterval(poll); finish(Array.from(input.files)); }
+        else if (waited >= 120000) { clearInterval(poll); finish([]); }
+      }, 500);
+    };
     window.addEventListener('focus', onFocus);
     input.click();
   });
@@ -2593,6 +2667,11 @@ function loadImage(url) {
 /* ============================================================
    IMPORT HELPERS
    ============================================================ */
+function findOwner(id) {   // khối thường hoặc khối đặt trên màn hình Menu / Game Over
+  const it = State.items.find(i => i.id === id); if (it) return it;
+  for (const k of ['menu', 'over']) { const o = State.ui && State.ui.screens && State.ui.screens[k].objects.find(x => x.type === 'block' && x.id === id); if (o) return o; }
+  return null;
+}
 async function importBlockTexture(item, key) {
   const files = await pickFiles({ accept: 'image/*' });
   if (!files.length) return;
@@ -2606,7 +2685,7 @@ async function importBlockTexture(item, key) {
 async function importAnimFrames(ctx2) {
   const files = await pickFiles({ accept: 'image/*' });
   if (!files.length) return;
-  const item = State.items.find(i => i.id === ctx2.itemId);
+  const item = findOwner(ctx2.itemId);
   if (!item) { toast('Không tìm thấy item', 'err'); return; }
   const anim = item.animations[ctx2.key];
   if (!anim) { toast('Animation không tồn tại', 'err'); return; }
@@ -2649,7 +2728,7 @@ async function unzipImages(file) {
 }
 async function importAnimBulk(kind) {
   if (!animCtx) return;
-  const item = State.items.find(i => i.id === animCtx.itemId);
+  const item = findOwner(animCtx.itemId);
   const anim = item && item.animations[animCtx.key];
   if (!anim) { toast('Animation không tồn tại', 'err'); return; }
   let files = [];
@@ -2705,7 +2784,7 @@ async function doSliceSheet() {
   const oy = parseInt(document.getElementById('sheetY').value, 10) || 0;
   const pad = parseInt(document.getElementById('sheetPad').value, 10) || 0;
   const maxFrames = parseInt(document.getElementById('sheetMax').value, 10) || 0;
-  const item = State.items.find(i => i.id === animCtx.itemId);
+  const item = findOwner(animCtx.itemId);
   if (!item) return;
   const anim = item.animations[animCtx.key];
   if (!anim) return;
@@ -3291,7 +3370,7 @@ function openAnimModal(item, key, label) {
 }
 function renderAnimFrames() {
   if (!animCtx) return;
-  const item = State.items.find(i => i.id === animCtx.itemId);
+  const item = findOwner(animCtx.itemId);
   if (!item) return;
   const anim = item.animations[animCtx.key];
   const wrap = document.getElementById('animFrames');
@@ -3328,39 +3407,70 @@ function renderAnimFrames() {
 /* ============================================================
    LAYERS
    ============================================================ */
-const LayerDrag = { t: null, active: false, id: null, sx: 0, sy: 0, over: null, ended: 0 };
+const LayerDrag = { t: null, active: false, id: null, sx: 0, sy: 0, over: null, ended: 0, ghost: null, ph: null, card: null, scr: null, sc: 0, vert: false, dx: 0, dy: 0 };
+function layerCleanup() {
+  clearInterval(LayerDrag.scr); LayerDrag.scr = null;
+  if (LayerDrag.ghost && LayerDrag.ghost.parentNode) LayerDrag.ghost.parentNode.removeChild(LayerDrag.ghost);
+  if (LayerDrag.ph && LayerDrag.ph.parentNode) LayerDrag.ph.parentNode.removeChild(LayerDrag.ph);
+  if (LayerDrag.card) LayerDrag.card.style.display = '';
+  LayerDrag.ghost = LayerDrag.ph = LayerDrag.card = null;
+}
 function layerDragEnd(cancel) {
   clearTimeout(LayerDrag.t); LayerDrag.t = null;
   if (LayerDrag.active) {
-    document.querySelectorAll('#layers .layer-card').forEach(c => { c.style.opacity = ''; c.style.outline = ''; });
-    if (!cancel && LayerDrag.over && LayerDrag.over !== LayerDrag.id) moveLayer(LayerDrag.id, LayerDrag.over);
+    let changed = false;
+    if (!cancel && LayerDrag.ph && LayerDrag.ph.parentNode) {
+      const box = LayerDrag.ph.parentNode, ids = [];
+      for (const c of box.children) {
+        if (c === LayerDrag.ph) ids.push(LayerDrag.id);
+        else if (c.classList.contains('layer-card') && c !== LayerDrag.card && c.dataset.id) ids.push(c.dataset.id);
+      }
+      const next = ids.reverse().map(id => State.items.find(i => i.id === id)).filter(Boolean);   // thẻ hiển thị từ trên cùng → dưới cùng
+      if (next.length === State.items.length && next.some((it, k) => it !== State.items[k])) { State.items.splice(0, State.items.length, ...next); changed = true; }
+    }
+    layerCleanup();
     LayerDrag.ended = Date.now();
+    LayerDrag.active = false; LayerDrag.id = null;
+    renderLayers();
+    if (changed) { scheduleSave(); toast('Đã đổi thứ tự lớp', 'ok', 1500); }
+    return;
   }
-  LayerDrag.active = false; LayerDrag.id = null; LayerDrag.over = null;
+  LayerDrag.active = false; LayerDrag.id = null;
 }
-function moveLayer(id, targetId) {
-  const a = State.items.findIndex(i => i.id === id), b = State.items.findIndex(i => i.id === targetId);
-  if (a < 0 || b < 0) return;
-  const A = State.items[a], B = State.items[b];
-  if (A.kind !== B.kind) { toast('Khối luôn nằm dưới nhân vật/bot — chỉ đổi thứ tự trong cùng loại', 'err', 3500); return; }
-  State.items.splice(a, 1);
-  State.items.splice(State.items.findIndex(i => i.id === targetId) + 1, 0, A);   // ngay trên thẻ đích → đè lên thẻ đích
-  renderLayers(); scheduleSave();
-  toast('"' + A.name + '" đã đè lên "' + B.name + '"', 'ok');
+function layerDragMove(x, y) {
+  const g = LayerDrag.ghost, ph = LayerDrag.ph; if (!g || !ph) return;
+  g.style.left = (x - LayerDrag.dx) + 'px'; g.style.top = (y - LayerDrag.dy) + 'px';
+  const box = ph.parentNode; if (!box) return;
+  const cards = Array.from(box.children).filter(c => c.classList.contains('layer-card') && c !== LayerDrag.card && c !== ph);
+  const vertical = cards.length > 1 && Math.abs(cards[0].getBoundingClientRect().top - cards[1].getBoundingClientRect().top) > 10;
+  let before = null;
+  for (const c of cards) { const r = c.getBoundingClientRect(), mid = vertical ? (r.top + r.height / 2) : (r.left + r.width / 2); if ((vertical ? y : x) < mid) { before = c; break; } }
+  const want = before || box.querySelector('.layer-add');
+  if (want ? ph.nextSibling !== want : ph !== box.lastChild) box.insertBefore(ph, want || null);
+  const br = box.getBoundingClientRect(), edge = 44;   // sát mép thanh thẻ thì tự cuộn
+  LayerDrag.sc = vertical ? (y < br.top + edge ? -10 : y > br.bottom - edge ? 10 : 0) : (x < br.left + edge ? -10 : x > br.right - edge ? 10 : 0);
+  LayerDrag.vert = vertical;
 }
 function bindLayerDrag() {
   window.addEventListener('pointermove', (e) => {
     if (LayerDrag.t && Math.hypot(e.clientX - LayerDrag.sx, e.clientY - LayerDrag.sy) > 10) { clearTimeout(LayerDrag.t); LayerDrag.t = null; }
-    if (!LayerDrag.active) return;
-    const el = document.elementFromPoint(e.clientX, e.clientY);
-    const card = el && el.closest ? el.closest('#layers .layer-card') : null;
-    document.querySelectorAll('#layers .layer-card').forEach(c => { c.style.outline = ''; });
-    LayerDrag.over = null;
-    if (card && card.dataset.id !== LayerDrag.id) { card.style.outline = '2px solid #ffb86b'; LayerDrag.over = card.dataset.id; }
+    if (LayerDrag.active) layerDragMove(e.clientX, e.clientY);
   });
   window.addEventListener('pointerup', () => layerDragEnd(false));
   window.addEventListener('pointercancel', () => layerDragEnd(true));
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && LayerDrag.active) layerDragEnd(true); });
   window.addEventListener('touchmove', (e) => { if (LayerDrag.active && e.cancelable) e.preventDefault(); }, { passive: false });
+}
+function layerDragStart(card, id, x, y) {
+  const r = card.getBoundingClientRect(), box = card.parentNode; if (!box) return;
+  const ghost = card.cloneNode(true);
+  ghost.style.cssText += ';position:fixed;left:' + r.left + 'px;top:' + r.top + 'px;width:' + r.width + 'px;height:' + r.height + 'px;z-index:99999;pointer-events:none;opacity:.92;box-shadow:0 8px 22px rgba(0,0,0,.6);transform:scale(1.12);margin:0;';
+  document.body.appendChild(ghost);
+  const ph = document.createElement('div'); ph.className = 'layer-card'; ph.style.cssText = 'flex:0 0 auto;width:' + r.width + 'px;height:' + r.height + 'px;border:2px dashed #c9a55e;background:rgba(201,165,94,.12);box-sizing:border-box;';
+  box.insertBefore(ph, card); card.style.display = 'none';   // thẻ gốc ẩn (không gỡ khỏi DOM để chuỗi sự kiện cảm ứng không bị đứt)
+  Object.assign(LayerDrag, { active: true, id, ghost, ph, card, dx: x - r.left, dy: y - r.top, sc: 0 });
+  LayerDrag.scr = setInterval(() => { if (LayerDrag.sc) { if (LayerDrag.vert) box.scrollTop += LayerDrag.sc; else box.scrollLeft += LayerDrag.sc; } }, 30);
+  try { if (navigator.vibrate) navigator.vibrate(15); } catch (_) {}
 }
 function renderLayers() {
   const el = document.getElementById('layers');
@@ -3376,9 +3486,8 @@ function renderLayers() {
       layerDragEnd(true);
       LayerDrag.sx = e.clientX; LayerDrag.sy = e.clientY;
       LayerDrag.t = setTimeout(() => {
-        LayerDrag.t = null; LayerDrag.active = true; LayerDrag.id = item.id; card.style.opacity = '.45';
-        try { if (navigator.vibrate) navigator.vibrate(15); } catch (_) {}
-        toast('Kéo tới thẻ muốn đè lên rồi thả', 'ok', 1800);
+        LayerDrag.t = null; layerDragStart(card, item.id, LayerDrag.sx, LayerDrag.sy);
+        toast('Kéo thẻ tới giữa 2 thẻ (chỗ trống mở ra) rồi thả', 'ok', 1800);
       }, 450);
     });
     const thumb = document.createElement('div');
@@ -4135,7 +4244,7 @@ function sizeSection(root, item, wh) {   // wh(): thêm lưới W/H cũ khi chư
     if (State.opts.unifiedSize) root.appendChild(el('div', 'ev-hint', 'Chưa có ảnh nên giữ W/H. Có ảnh rồi sẽ tự chuyển sang độ to/nhỏ (%).'));
   }
 }
-function renderBlockInspector(root, item) {
+function renderBlockInspector(root, item, sc) {   // sc = {} khi là khối trên màn hình Menu/Game Over
   root.appendChild(el('div', 'ins-head', item.isText ? 'Text' : 'Khối'));
   root.appendChild(row('Tên', textInput(item.name, v => { item.name = v; renderLayers(); })));
   root.appendChild(row('X', numInput(Math.round(item.x), v => item.x = v, 1)));
@@ -4148,13 +4257,15 @@ function renderBlockInspector(root, item) {
     root.appendChild(sg);
   });
 
-  if (!item.isText) { root.appendChild(sectionHeader('Hitbox'));
+  if (!item.isText && !sc) { root.appendChild(sectionHeader('Hitbox'));
   root.appendChild(hitboxButton(item)); }
 
+  if (!sc) {
   root.appendChild(sectionHeader('Thuộc tính'));
   root.appendChild(row('Rắn (đất/tường)', checkbox(item.solid,  v => item.solid  = v)));
   root.appendChild(row('Gây sát thương',  checkbox(item.hazard, v => item.hazard = v)));
   root.appendChild(row('Sát thương khối gây ra', numInput(item.hazardDmg != null ? item.hazardDmg : 10, v => item.hazardDmg = Math.max(0, v), 1, 0)));
+  }
 
   if (item.isText) renderTextSection(root, item); else {
   root.appendChild(sectionHeader('Animation (bầu trời, mây…)'));
@@ -4164,6 +4275,7 @@ function renderBlockInspector(root, item) {
   ag.appendChild(animSlot(item, 'default', 'Animation khối'));
   root.appendChild(ag);
 
+  if (!sc) {
   root.appendChild(sectionHeader('Animation tuỳ chỉnh của khối'));
   const cgb = el('div', 'anim-grid');
   Object.keys(item.animations).filter(k => k.indexOf('custom:') === 0).forEach(k => {
@@ -4182,6 +4294,7 @@ function renderBlockInspector(root, item) {
     item.animations['custom:' + nm] = emptyAnim(); renderInspector(); scheduleSave();
   };
   root.appendChild(addCB);
+  }
 
   }
 
@@ -4190,6 +4303,7 @@ function renderBlockInspector(root, item) {
     ? (item.techAnim.steps.length + ' bước · ' + RT.techSchedule(item.techAnim, item).total.toFixed(2) + 's · ' + (item.techAnim.enabled ? 'đang bật' : 'đang tắt'))
     : 'Chưa có animation kỹ thuật.';
   root.appendChild(el('div', 'ev-hint', tsum));
+  if (sc) root.appendChild(el('div', 'ev-hint', 'Trên màn hình này: animation chạy từ lúc màn hình hiện ra (trễ = ô "trễ" của kích hoạt "Bắt đầu"); phần hành động/điều kiện của game không có tác dụng.'));
   const tbtn = el('button', 'btn accent full', 'Mở Animation Kỹ Thuật');
   tbtn.onclick = () => openTechModal(item);
   root.appendChild(tbtn);
@@ -4201,9 +4315,11 @@ function renderBlockInspector(root, item) {
   root.appendChild(grid);
   }
 
+  if (!sc) {
   const del = el('button', 'btn danger full', item.isText ? 'Xoá text' : 'Xoá khối');
   del.onclick = () => deleteItem(item.id);
   root.appendChild(del);
+  }
 }
 
 /* ============================================================
@@ -4301,7 +4417,7 @@ function uiBtnEditor(root, b, title, defKey, custom) {   // form chung cho nút 
   root.appendChild(uiImgRow(b, 'up', 'Chưa ấn'));
   root.appendChild(uiImgRow(b, 'down', 'Đang ấn'));
 }
-function serializeUI(ui) { return JSON.parse(JSON.stringify(ui, (k, v) => k === 'img' ? undefined : v)); }
+function serializeUI(ui) { return JSON.parse(JSON.stringify(ui, (k, v) => (k === 'img' || (k.length > 1 && k[0] === '_')) ? undefined : v)); }
 
 function camItem() {   // "vật thể" giả đại diện cho camera để dùng lại cửa sổ Animation Kỹ Thuật
   if (!State._camItem) {
@@ -4369,7 +4485,7 @@ function mediaEditor(root, label, getM, setM) {   // 1 ảnh = ảnh tĩnh, nhi�
     root.appendChild(row('  Lặp lại', checkbox(m.loop !== false, v => m.loop = v)));
   }
 }
-function scrBtnDefault(act, label, x, y) { return { id: uid(), type: 'button', x, y, w: 150, h: 46, shape: 'round', label, action: act, size: 18, color: '#ffffff', fontId: '', imgs: { up: null, down: null } }; }
+function scrBtnDefault(act, label, x, y) { return { id: uid(), type: 'button', x, y, w: 150, h: 46, shape: 'round', label, action: act, size: 18, color: '#ffffff', fontId: '', labelOnImg: false, imgs: { up: null, down: null } }; }
 function renderScreenInspector(root, k) {
   const scr = State.ui.screens[k], isOver = k === 'over';
   root.appendChild(sectionHeader(isOver ? 'Màn hình Game Over' : 'Màn hình chờ (Menu)'));
@@ -4385,11 +4501,43 @@ function renderScreenInspector(root, k) {
   if (isOver) root.appendChild(row('Hiện sau khi chết (giây)', numInput(scr.delay, v => scr.delay = Math.max(0, Math.min(30, v)), 0.5, 0)));
   mediaEditor(root, 'Background', () => scr.bg, m => scr.bg = m);
   root.appendChild(el('div', 'ev-hint', 'Background phủ kín màn hình (giữ tỉ lệ ảnh, cắt phần thừa). 1 ảnh = ảnh tĩnh; nhiều ảnh = animation (chỉnh FPS).'));
+  if (!scr.music) scr.music = [];
+  root.appendChild(sectionHeader('Nhạc của màn hình này (' + scr.music.length + ')'));
+  scr.music.forEach((t, i) => {
+    const c = el('div'); c.style.cssText = 'border:1px solid #262d3f;padding:6px;margin-bottom:6px;';
+    c.appendChild(row('Tên', textInput(t.name, v => { t.name = v; })));
+    c.appendChild(row('Âm lượng (%)', numInput(Math.round(t.volume * 100), v => { t.volume = clamp(v, 0, 100) / 100; }, 5, 0, 100)));
+    c.appendChild(row('Lặp', selectInput(t.loop, [['infinite', 'Vô hạn'], ['count', 'Số lần']], v => { t.loop = v; renderInspector(); })));
+    if (t.loop === 'count') c.appendChild(row('Số lần', numInput(t.loopCount, v => { t.loopCount = Math.max(1, Math.round(v)); }, 1, 1)));
+    c.appendChild(row('Fade in (s)', numInput(t.fadeIn, v => { t.fadeIn = Math.max(0, v); }, 0.5, 0)));
+    c.appendChild(row('Fade out khi rời màn hình (s)', numInput(t.fadeOut, v => { t.fadeOut = Math.max(0, v); }, 0.5, 0)));
+    const bar = el('div'); bar.style.cssText = 'display:flex;gap:6px;margin-top:4px;';
+    const pv = el('button', 'btn-mini', 'Nghe thử'); pv.style.flex = '1';
+    pv.onclick = () => {
+      const same = bgmPrev && bgmPrev.t === t; stopBgmPreview(); if (same) return;
+      const a = new Audio(t.url); a.volume = t.volume;
+      const p = a.play(); if (p && p.catch) p.catch(() => toast('Không phát được file này', 'err'));
+      bgmPrev = { a, t };
+    };
+    const dl = el('button', 'btn-mini danger', 'Xoá'); dl.style.flex = '1';
+    dl.onclick = () => { stopBgmPreview(); scr.music.splice(i, 1); renderInspector(); scheduleSave(); };
+    bar.appendChild(pv); bar.appendChild(dl); c.appendChild(bar); root.appendChild(c);
+  });
+  const addM = el('button', 'btn full', '＋ Thêm nhạc cho màn hình này');
+  addM.onclick = async () => {
+    const f = await pickFiles({ accept: 'audio/*,.mp3,.ogg,.wav,.m4a' }); if (!f[0]) return;
+    if (f[0].size > 12e6 && !confirm('File nhạc lớn (' + fmtSize(f[0].size) + '). Vẫn import?')) return;
+    const url = await readAsDataURL(f[0]); if (!url) { toast('Không đọc được file nhạc', 'err'); return; }
+    scr.music.push({ id: uid(), name: f[0].name.replace(/\.[^.]+$/, ''), url, volume: 0.8, loop: 'infinite', loopCount: 1, fadeIn: 0, fadeOut: 0.5 });
+    renderInspector(); scheduleSave();
+  };
+  root.appendChild(addM);
+  root.appendChild(el('div', 'ev-hint', 'Nhạc phát khi màn hình này hiện ra và tự dừng (fade out) khi rời đi. Lưu ý: trình duyệt chỉ cho phát âm thanh sau khi người chơi chạm màn hình ít nhất 1 lần, nên nhạc Menu có thể chỉ bắt đầu sau cú chạm đầu tiên.'));
   root.appendChild(sectionHeader('Nút & vật thể (' + scr.objects.length + ') — kéo trên màn hình để dời'));
   scr.objects.forEach((o, i) => {
     const sel = State.uiSelected && State.uiSelected.kind === 'scr' && State.uiSelected.key === o.id;
     const card = el('div'); card.style.cssText = 'background:#0d1017;border:1px solid ' + (sel ? '#ffb86b' : '#262d3f') + ';padding:6px;margin-bottom:6px;';
-    const hd = el('button', 'btn-mini', (o.type === 'button' ? 'Nút: ' + (o.label || '') : 'Ảnh / vật thể ' + (i + 1)) + (sel ? '  ●' : '')); hd.style.cssText += 'width:100%;margin-bottom:4px;text-align:left;';
+    const hd = el('button', 'btn-mini', (o.type === 'button' ? 'Nút: ' + (o.label || '') : o.type === 'block' ? (o.isText ? 'Text: ' : 'Khối: ') + (o.name || '') : 'Ảnh / vật thể ' + (i + 1)) + (sel ? '  ●' : '')); hd.style.cssText += 'width:100%;margin-bottom:4px;text-align:left;';
     hd.onclick = () => { State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; renderInspector(); };
     card.appendChild(hd);
     if (o.type === 'button') {
@@ -4399,7 +4547,10 @@ function renderScreenInspector(root, k) {
       card.appendChild(row('Cỡ chữ nhãn', numInput(o.size, v => o.size = Math.max(6, Math.min(120, v)), 1, 6)));
       card.appendChild(row('Màu chữ nhãn', colorInput(o.color, v => o.color = v)));
       fontPicker(card, 'Font nhãn', () => o.fontId, id => { o.fontId = id; renderInspector(); });
+      card.appendChild(row('Hiện chữ nhãn lên trên ảnh nút', checkbox(!!o.labelOnImg, v => { o.labelOnImg = v; })));
     }
+    if (o.type === 'block') { if (sel) renderBlockInspector(card, o, {}); else card.appendChild(el('div', 'ev-hint', 'Chạm tên để mở thuộc tính.')); }
+    else {
     const g = el('div', 'grid4'); g.style.gridTemplateColumns = 'minmax(0,1fr) minmax(0,1fr)';
     g.appendChild(row('X', numInput(Math.round(o.x), v => o.x = v, 2)));
     g.appendChild(row('Y', numInput(Math.round(o.y), v => o.y = v, 2)));
@@ -4410,6 +4561,7 @@ function renderScreenInspector(root, k) {
       mediaEditor(card, 'Chưa ấn', () => o.imgs.up, m => o.imgs.up = m);
       mediaEditor(card, 'Đang ấn', () => o.imgs.down, m => o.imgs.down = m);
     } else mediaEditor(card, 'Ảnh / Animation', () => o.media, m => o.media = m);
+    }
     const bx = el('div'); bx.style.cssText = 'display:flex;gap:6px;margin-top:4px;';
     const mv = (d) => { const j = i + d; if (j < 0 || j >= scr.objects.length) return; const t = scr.objects[i]; scr.objects[i] = scr.objects[j]; scr.objects[j] = t; renderInspector(); scheduleSave(); };
     const up = el('button', 'btn-mini', 'Lên lớp trên'); up.style.flex = '1'; up.onclick = () => mv(1);
@@ -4424,6 +4576,16 @@ function renderScreenInspector(root, k) {
   const addI = el('button', 'btn full', '＋ Thêm ảnh / vật thể'); addI.style.marginTop = '6px';
   addI.onclick = () => { const o = { id: uid(), type: 'image', x: VW / 2, y: VH / 2 - 60, w: 160, h: 80, media: null }; scr.objects.push(o); State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; renderInspector(); scheduleSave(); };
   root.appendChild(addI);
+  const mkBlk = (isText) => {
+    const nb = scr.objects.filter(q => q.type === 'block').length + 1;
+    const o = { id: uid(), type: 'block', kind: 'block', name: (isText ? 'Text ' : 'Khối ') + nb, x: VW / 2, y: VH / 2, w: 120, h: 60, solid: false, hazard: false, hazardDmg: 0, hitboxes: [],
+      tex: { all: null, top: null, bottom: null, left: null, right: null }, animations: { default: emptyAnim() }, techAnim: null, _animFrame: 0 };
+    if (isText) { o.isText = true; o.txt = sanitizeTxt({}); refreshTextSize(o); }
+    scr.objects.push(o); State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; renderInspector(); scheduleSave();
+  };
+  const addK = el('button', 'btn full', '＋ Thêm khối'); addK.style.marginTop = '6px'; addK.onclick = () => mkBlk(false); root.appendChild(addK);
+  const addT = el('button', 'btn full', '＋ Thêm Text'); addT.style.marginTop = '6px'; addT.onclick = () => mkBlk(true); root.appendChild(addT);
+  const rp = el('button', 'btn full', '↻ Chạy lại animation (xem thử)'); rp.style.marginTop = '6px'; rp.onclick = () => { State.uiScrT0 = performance.now(); }; root.appendChild(rp);
   const rs = el('button', 'btn danger full', '↺ Reset màn hình này'); rs.style.marginTop = '6px';
   rs.onclick = () => { if (!confirm('Xoá hết nội dung màn hình này?')) return; State.ui.screens[k] = RT.defaultScreens()[k]; State.uiSelected = null; renderInspector(); scheduleSave(); };
   root.appendChild(rs);
@@ -4482,6 +4644,10 @@ function renderUIInspector(root) {
 /* ============================================================
    CRUD
    ============================================================ */
+function pushItem(it) {   // khối/Text mới mặc định nằm dưới nhân vật/bot (như trước), kéo thẻ để đổi
+  if (it.kind === 'block') { const k = State.items.findIndex(x => x.kind === 'sprite'); if (k >= 0) { State.items.splice(k, 0, it); return; } }
+  State.items.push(it);
+}
 function addSprite() {
   const s = makeSprite({});
   State.items.push(s); State.selectedId = s.id; State.tab = 'scene';
@@ -4542,7 +4708,10 @@ function refreshTextSize(it) {   // hộp chữ = vừa khít nội dung (dùng 
   const L = RT.textLayout(_scratch, it);
   it.w = Math.max(4, Math.ceil(L.w)); it.h = Math.max(4, Math.ceil(L.h));
 }
-function refreshTextSizes() { for (const it of State.items) if (it.isText) refreshTextSize(it); }
+function refreshTextSizes() {
+  for (const it of State.items) if (it.isText) refreshTextSize(it);
+  for (const k of ['menu', 'over']) for (const o of State.ui.screens[k].objects) if (o.type === 'block' && o.isText) refreshTextSize(o);
+}
 function sanitizeTxt(t) {
   t = t || {};
   return {
@@ -4604,7 +4773,7 @@ function addText() {
   const n = State.items.filter(i => i.isText).length + 1;
   const b = makeBlock({ name: 'Text ' + n, isText: true, txt: sanitizeTxt({}), solid: false, y: VH / 2 });
   refreshTextSize(b);
-  State.items.push(b); State.selectedId = b.id; State.tab = 'scene';
+  pushItem(b); State.selectedId = b.id; State.tab = 'scene';
   document.getElementById('btnUI').classList.remove('on');
   refreshAll(); scheduleSave(); toast('Đã thêm text', 'ok');
 }
@@ -4631,7 +4800,7 @@ function renderTextSection(root, item) {
 }
 function addBlock() {
   const b = makeBlock({});
-  State.items.push(b); State.selectedId = b.id; State.tab = 'scene';
+  pushItem(b); State.selectedId = b.id; State.tab = 'scene';
   document.getElementById('btnUI').classList.remove('on');
   refreshAll(); scheduleSave(); toast('Đã thêm khối', 'ok');
 }
@@ -4712,6 +4881,7 @@ function play(opts) {
   if (State.bgmCtl) State.bgmCtl.stopAll();
   State._bgmDead = false;
   State.bgmCtl = RT.createBGM(State.music.tracks);
+  RT.stopScreenMusic(State);
   State.watch = W ? { id: W.id } : null; State._watchBack = W; State.watchPan = null;
   State.screen = (W || (opts && opts.skipMenu)) ? 'play' : RT.initialScreen(State.ui);   // có Menu thì hiện Menu trước
   State._scrT = 0; State._overT = 0; State._scrDown = null;
@@ -4728,6 +4898,7 @@ function play(opts) {
 function stop() {
   State.playing = false;
   if (State.bgmCtl) { State.bgmCtl.stopAll(); State.bgmCtl = null; }
+  RT.stopScreenMusic(State);
   State._propTweens = [];
   State._camR = null; State._camFx = null; State._pfx = null; State._camFollow = true; State._camK = 1; State._camBounds = null;
   for (const it of State.items) {          // trả nhân vật/khối về trạng thái lúc thiết kế
@@ -4839,12 +5010,14 @@ function drawScreenEditor() {   // xem trước màn hình chờ / Game Over tro
   const k = State.uiScreen, scr = State.ui.screens[k]; if (!scr) return;
   ctx.save();
   if (k === 'menu') { ctx.fillStyle = '#0e1116'; ctx.fillRect(0, 0, VW, VH); }
-  RT.drawScreen(ctx, scr, performance.now() / 1000, null, k === 'over');
+  if (State.uiScrKey !== k) { State.uiScrKey = k; State.uiScrT0 = performance.now(); }
+  RT.drawScreen(ctx, scr, (performance.now() - (State.uiScrT0 || 0)) / 1000, null, k === 'over');
   for (const o of scr.objects) {
     const sel = State.uiSelected && State.uiSelected.kind === 'scr' && State.uiSelected.key === o.id;
     ctx.strokeStyle = sel ? '#ffb86b' : 'rgba(124,92,255,.7)'; ctx.lineWidth = sel ? 2.5 : 1.2; ctx.setLineDash(sel ? [] : [4, 3]);
     ctx.strokeRect(o.x - o.w / 2, o.y - o.h / 2, o.w, o.h); ctx.setLineDash([]);
-    const hasImg = o.type === 'button' ? !!(o.imgs.up || o.imgs.down) : !!o.media;
+    const hasImg = o.type === 'button' ? !!(o.imgs.up || o.imgs.down) : o.type === 'block' ? !!(o.isText || o.animations.default.frames.length || Object.values(o.tex).some(Boolean)) : !!o.media;
+    if (o.type === 'block' && !hasImg) { ctx.fillStyle = 'rgba(61,220,132,.12)'; ctx.fillRect(o.x - o.w / 2, o.y - o.h / 2, o.w, o.h); ctx.fillStyle = '#e6e9ef'; ctx.font = 'bold 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('KHỐI', o.x, o.y); }
     if (o.type === 'image' && !hasImg) { ctx.fillStyle = 'rgba(124,92,255,.15)'; ctx.fillRect(o.x - o.w / 2, o.y - o.h / 2, o.w, o.h); ctx.fillStyle = '#e6e9ef'; ctx.font = 'bold 12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('ẢNH', o.x, o.y); }
   }
   if (!scr.enabled) { ctx.fillStyle = 'rgba(255,184,107,.95)'; ctx.font = 'bold 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText('(màn hình này đang TẮT — bật ở bảng bên phải)', VW / 2, 8); }
@@ -5108,7 +5281,8 @@ function serializeCore() {
     varDefs: State.varDefs.map(d => ({ name: d.name, value: d.value })),
     fonts: State.fonts.map(f => ({ id: f.id, name: f.name, ext: f.ext, url: f.url })),
 
-    vw: VW, vh: VH,
+    layerMix: true,
+    vw: VW, vh: VH, aspect: { w: State.aspect.w, h: State.aspect.h },
     res: { scale: State.res.scale, pixel: !!State.res.pixel },
     opts: { turnAnim: !!State.opts.turnAnim, fixedStep: State.opts.fixedStep !== false, lowFx: !!State.opts.lowFx, showFps: !!State.opts.showFps, unifiedSize: !!State.opts.unifiedSize },
     music: { tracks: State.music.tracks.map(t => Object.assign({}, t)) },
@@ -5168,7 +5342,37 @@ function serializeCore() {
   };
 }
 
+function sanitizeAspect(data) {
+  let w = data && data.aspect ? +data.aspect.w : 0, h = data && data.aspect ? +data.aspect.h : 0;
+  if (!(w > 0 && h > 0)) { w = data && +data.vw > 0 ? +data.vw : 16; h = data && +data.vh > 0 ? +data.vh : 9; }
+  w = Math.round(w * 100) / 100; h = Math.round(h * 100) / 100;
+  if (Math.abs(w / h - 16 / 9) < 0.002) { w = 16; h = 9; }
+  const r = w / h; if (!(r >= 0.25 && r <= 4)) { w = 16; h = 9; }
+  return { w, h };
+}
+function applyView(asp) {
+  State.aspect = { w: asp.w, h: asp.h };
+  const d = RT.viewDims(asp.w, asp.h); RT.setView(d.vw, d.vh); VW = RT.VW; VH = RT.VH;
+  State._camItem = null;
+  if (canvas) resizeCanvas();
+}
+function remapUI(ui, ow, oh, nw, nh) {   // đổi tỉ lệ: nút HUD bám cạnh gần nhất, Menu/Game Over giữ bố cục ở giữa
+  const dx = nw - ow, dy = nh - oh, L = ui.layout;
+  const hud = (o) => { if (!o) return; if (o.x >= ow / 2) o.x = Math.round(o.x + dx); if (o.y >= oh / 2) o.y = Math.round(o.y + dy); };
+  for (const k in L) hud(L[k]);
+  for (const b of ui.buttons || []) hud(b);
+  for (const k of ['menu', 'over']) for (const o of ui.screens[k].objects) { o.x = Math.round(o.x + dx / 2); o.y = Math.round(o.y + dy / 2); }
+}
+function setAspect(w, h) {   // từ Cài đặt dự án
+  if (!(w > 0 && h > 0 && w / h >= 0.25 && w / h <= 4)) { toast('Tỉ lệ phải nằm trong khoảng 1:4 đến 4:1', 'err', 3500); return false; }
+  const asp = sanitizeAspect({ aspect: { w, h } }), ow = VW, oh = VH;
+  applyView(asp);
+  if (ow !== VW || oh !== VH) remapUI(State.ui, ow, oh, VW, VH);
+  State.editCam = { x: VW / 2, y: VH / 2 }; if (!State.playing) State.camera = { x: VW / 2, y: VH / 2 };
+  scheduleSave(); return true;
+}
 function deserialize(data) {
+  applyView(sanitizeAspect(data));
   State.res = { scale: Math.max(1, Math.min(4, Math.round(+(data && data.res && data.res.scale) || 1))), pixel: !!(data && data.res && data.res.pixel) };
   State.opts = { turnAnim: !(data && data.opts) || data.opts.turnAnim !== false, fixedStep: !(data && data.opts) || data.opts.fixedStep !== false, lowFx: !!(data && data.opts && data.opts.lowFx), showFps: !!(data && data.opts && data.opts.showFps), unifiedSize: !!(data && data.opts && data.opts.unifiedSize) };
   State.music = { tracks: ((data && data.music && data.music.tracks) || []).map(makeTrack) };
@@ -5177,6 +5381,7 @@ function deserialize(data) {
   State.items = [];
   State.selectedId = null;
   State.ui = RT.normalizeUI((data && data.ui) ? JSON.parse(JSON.stringify(data.ui)) : null);
+  for (const k of ['menu', 'over']) for (const o of State.ui.screens[k].objects) if (o.type === 'block') { o.techAnim = o.techAnim ? sanitizeTech(o.techAnim) : null; if (o.isText) o.txt = sanitizeTxt(o.txt); }
   State.camAnim = (data && data.camAnim) ? sanitizeCam(data.camAnim) : null;
   const items = (data && data.items) || [];
 
@@ -5294,6 +5499,10 @@ function deserialize(data) {
       }
     }
   }
+  if (!(data && data.layerMix)) {   // dự án cũ: khối luôn nằm dưới NV/bot → giữ nguyên hình ảnh cũ
+    const bl = State.items.filter(i => i.kind === 'block'), sp = State.items.filter(i => i.kind !== 'block');
+    State.items.splice(0, State.items.length, ...bl, ...sp);
+  }
   refreshAll();
 }
 
@@ -5398,7 +5607,7 @@ function duplicateItem(id) {
   const base = src.kind === 'sprite' ? makeSprite({}) : makeBlock({});
   const c = Object.assign(base, cloneItem(src), { id: uid(), name: (src.name || 'Item') + ' (copy)', x: src.x + 24, y: src.y + 24 });
   if (isPlayer) { c.control = 'bot'; c.camera = false; c.botPatrol = 0; c.botRange = 0; c.shoot.enabled = false; }
-  State.items.push(c);
+  State.items.splice(State.items.indexOf(src) + 1, 0, c);   // bản sao nằm ngay trên bản gốc
   selectItem(c.id);
   scheduleSave();
   toast('Đã copy: ' + c.name, 'ok');
@@ -5620,9 +5829,7 @@ function bindSettings() {
   $('setTheme').onchange = (e) => Settings.set('theme', e.target.value);
   $('setAutosave').onchange = (e) => Settings.set('autosave', e.target.checked);
   $('setWarn').onchange = (e) => Settings.set('warn', e.target.checked);
-  $('btnMnhrSave').onclick = downloadBackupZip; $('btnMnhrSave').textContent = 'Tải backup (.zip)';
-  $('btnMnhrLoad').textContent = 'Nhập backup (.zip hoặc .mnhr cũ)';
-  for (const sc of document.querySelectorAll('.set-sec')) if (sc.textContent.indexOf('Sao lưu dự án') >= 0) sc.textContent = 'Sao lưu dự án (.zip = file .mnhr + thư mục assets)';
+  $('btnMnhrSave').onclick = downloadMnhr;   // backup = 1 file .mnhr (nhúng cả ảnh/nhạc/font); nhập vẫn đọc được cả .mnhr lẫn .zip
   $('btnMnhrCopy').onclick = copyMnhr;
   $('btnMnhrLoad').onclick = async () => {
     const f = await pickFiles({ accept: '*/*' });
@@ -5844,7 +6051,7 @@ function taDraw() {
   for (let x = Math.floor(vx0 / gs) * gs; x <= vx1; x += gs) { g.moveTo(x, vy0); g.lineTo(x, vy1); }
   for (let y = Math.floor(vy0 / gs) * gs; y <= vy1; y += gs) { g.moveTo(vx0, y); g.lineTo(vx1, y); }
   g.stroke();
-  for (const o of State.items) if (o !== it) taGhost(g, o, taUI.t);
+  if (it.type !== 'block') for (const o of State.items) if (o !== it) taGhost(g, o, taUI.t);
   g.setLineDash([6 / sc, 5 / sc]); g.strokeStyle = 'rgba(255,184,107,.85)'; g.lineWidth = 1.5 / sc; g.beginPath();
   path.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.stroke(); g.setLineDash([]);
   g.font = (11 / sc) + 'px sans-serif';
@@ -5961,6 +6168,7 @@ function taZoomAt(sx, sy, f) {   // zoom quanh điểm (sx, sy) trên khung, gi�
 }
 function taWatchGame() {   // nhấn giữ khung xem trước: chạy game với NV bị ẩn để xem animation trong game thật
   const it = taUI.item; if (!it || State.playing) return;
+  if (it.type === 'block') { toast('Khối trên màn hình Menu/Game Over: xem thử bằng nút "Chạy lại animation" ở tab UI', 'ok', 3500); return; }
   taUI.playing = false;
   const m = document.getElementById('taModal'); if (m) m.classList.remove('show');
   play({ watch: it });
@@ -6499,11 +6707,25 @@ function openProjectsModal() {
     };
     listEl.appendChild(r);
   }
-  const oldRb = document.getElementById('projResBox'); if (oldRb) oldRb.remove();
+  const oldRb = document.getElementById('projResBox'); if (oldRb && oldRb.parentNode) oldRb.parentNode.removeChild(oldRb);
   const rb = document.createElement('div'); rb.id = 'projResBox';
   rb.style.cssText = 'margin-top:10px;padding-top:8px;border-top:1px dashed #262d3f;';
   rb.appendChild(sectionHeader('Cài đặt dự án (khi xuất game)'));
-  rb.appendChild(row('Độ phân giải', selectInput(String(State.res.scale), [['1', '640x360 (1x)'], ['2', '1280x720 (2x)'], ['3', '1920x1080 (3x)'], ['4', '2560x1440 (4x)']], v => { State.res.scale = +v; scheduleSave(); })));
+  const APRE = [['16:9', 16, 9], ['18:9 (2:1)', 18, 9], ['19.5:9', 19.5, 9], ['20:9', 20, 9], ['21:9', 21, 9], ['4:3', 4, 3], ['3:2', 3, 2], ['1:1', 1, 1], ['3:4 (dọc)', 3, 4], ['9:16 (dọc)', 9, 16]];
+  const apCur = APRE.find(p => Math.abs(p[1] / p[2] - State.aspect.w / State.aspect.h) < 0.0005);
+  rb.appendChild(row('Tỉ lệ màn hình game', selectInput(apCur ? apCur[0] : 'custom', APRE.map(p => [p[0], p[0]]).concat([['custom', 'Tuỳ chỉnh…']]), v => {
+    const p = APRE.find(q => q[0] === v);
+    if (p) { if (setAspect(p[1], p[2])) openProjectsModal(); } else { State._aspCustom = true; openProjectsModal(); }
+  })));
+  if (!apCur || State._aspCustom) {
+    const ag = el('div', 'grid4'); ag.style.gridTemplateColumns = 'minmax(0,1fr) minmax(0,1fr)';
+    const onCh = (inp, isW) => { inp.oninput = null; inp.onchange = () => { if (inp._busy) return; inp._busy = true; const v = parseFloat(inp.value) || 0; if (setAspect(isW ? v : State.aspect.w, isW ? State.aspect.h : v)) { State._aspCustom = false; openProjectsModal(); } else inp.value = isW ? State.aspect.w : State.aspect.h; }; return inp; };
+    ag.appendChild(row('Rộng (W)', onCh(numInput(State.aspect.w, () => {}, 0.5, 0.1), true)));
+    ag.appendChild(row('Cao (H)', onCh(numInput(State.aspect.h, () => {}, 0.5, 0.1), false)));
+    rb.appendChild(ag);
+  }
+  rb.appendChild(el('div', 'ev-hint', 'Khung game ' + VW + '×' + VH + ' (tỉ lệ ' + State.aspect.w + ':' + State.aspect.h + '). Áp dụng cho cả editor lẫn game xuất ra; phần thừa trên màn hình thiết bị là viền đen. Đổi tỉ lệ thì nút điều khiển (HUD) tự bám về cạnh gần nhất, vật thể ở Menu/Game Over giữ bố cục ở giữa khung; cảnh game không bị đổi.'));
+  rb.appendChild(row('Độ phân giải', selectInput(String(State.res.scale), [1, 2, 3, 4].map(k => [String(k), VW * k + 'x' + VH * k + ' (' + k + 'x)']), v => { State.res.scale = +v; scheduleSave(); })));
   rb.appendChild(row('Pixel art (không làm mịn ảnh)', checkbox(!!State.res.pixel, v => { State.res.pixel = v; scheduleSave(); })));
   rb.appendChild(row('Animation lật nhân vật khi đổi hướng', checkbox(!!State.opts.turnAnim, v => { State.opts.turnAnim = v; scheduleSave(); })));
   rb.appendChild(row('Gộp W/H thành 1 mục độ to/nhỏ (%) theo ảnh gốc', checkbox(!!State.opts.unifiedSize, v => {
@@ -6613,9 +6835,9 @@ const Exporter = (function () {
     L.push('*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}');
     L.push('html,body{height:100%;overflow:hidden;background:#000;font-family:system-ui,sans-serif;}');
     L.push('#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;');
-    L.push('background:#101010;}');
-    L.push('canvas{display:block;background:#0e1116;touch-action:none;');
-    L.push('outline:1px solid #363636;}');
+    L.push('background:#000;}');
+    L.push('canvas{display:block;background:#000;touch-action:none;');
+    L.push('outline:none;}');
     L.push('#imgCache{position:fixed;bottom:0;left:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;z-index:-1;}');
     L.push('</style></head><body>');
     L.push('<div id="wrap"><canvas id="c"></canvas></div>');
@@ -6628,6 +6850,7 @@ const Exporter = (function () {
     L.push('var data = ' + safeJson + ';');
     L.push('var CUSTOM_SRC = ' + customSrc + ';');
     L.push('var RT = MiniRuntime();');
+    L.push('RT.setView(data.vw, data.vh);');
     L.push('var VW = RT.VW, VH = RT.VH;');
     L.push('function MF(f){return {url:f.url,img:null,hitboxes:(f.hitboxes||[]).map(function(h){return {ox:h.ox,oy:h.oy,w:h.w,h:h.h};})};}');
     L.push('var canvas = document.getElementById("c");');
@@ -6651,7 +6874,7 @@ const Exporter = (function () {
     L.push('state.opts = data.opts || {};');
     L.push('state.screen = RT.initialScreen(state.ui, skipMenu); state._scrT = 0; state._overT = 0;');
     L.push('state.bgmCtl = RT.createBGM((data.music && data.music.tracks) || []);');
-    L.push('function unlockAudio(){ state.bgmCtl.unlock(); }');
+    L.push('function unlockAudio(){ state.bgmCtl.unlock(); RT.unlockScreenMusic(state); }');
     L.push('window.addEventListener("pointerdown", unlockAudio); window.addEventListener("keydown", unlockAudio);');
 
     L.push('function loadImg(url, cb){if(!url) return cb(null);');
@@ -6880,6 +7103,7 @@ const Exporter = (function () {
     }
     if (out.ui) Object.values(out.ui.layout || {}).concat(out.ui.buttons || []).forEach(b => { if (b && b.imgs) { conv(b.imgs.up); conv(b.imgs.down); } });
     if (out.ui) RT.screenFrames(out.ui).forEach(conv);
+    if (out.ui && out.ui.screens) ['menu', 'over'].forEach(k => ((out.ui.screens[k] && out.ui.screens[k].music) || []).forEach(conv));
     ((out.music && out.music.tracks) || []).forEach(conv);
     (out.fonts || []).forEach((f, i) => {
       if (!f || typeof f.url !== 'string' || f.url.indexOf('data:') !== 0) return;
@@ -7144,14 +7368,14 @@ async function init() {
   document.getElementById('btnDoSlice').onclick = doSliceSheet;
   document.getElementById('btnClearFrames').onclick = () => {
     if (!animCtx) return;
-    const item = State.items.find(i => i.id === animCtx.itemId);
+    const item = findOwner(animCtx.itemId);
     if (!item) return;
     item.animations[animCtx.key].frames = [];
     renderAnimFrames(); renderInspector(); renderLayers(); scheduleSave();
   };
   document.getElementById('btnReverseFrames').onclick = () => {
     if (!animCtx) return;
-    const item = State.items.find(i => i.id === animCtx.itemId);
+    const item = findOwner(animCtx.itemId);
     if (!item) return;
     item.animations[animCtx.key].frames.reverse();
     renderAnimFrames(); renderInspector(); renderLayers(); scheduleSave();
@@ -7163,14 +7387,14 @@ async function init() {
   };
   document.getElementById('animFps').oninput = (e) => {
     if (!animCtx) return;
-    const item = State.items.find(i => i.id === animCtx.itemId);
+    const item = findOwner(animCtx.itemId);
     if (!item) return;
     item.animations[animCtx.key].fps = Math.max(1, Math.min(60, parseInt(e.target.value, 10) || 8));
     renderInspector(); scheduleSave();
   };
   document.getElementById('animLoop').onchange = (e) => {
     if (!animCtx) return;
-    const item = State.items.find(i => i.id === animCtx.itemId);
+    const item = findOwner(animCtx.itemId);
     if (!item) return;
     item.animations[animCtx.key].loop = e.target.checked;
     scheduleSave();
