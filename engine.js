@@ -951,6 +951,9 @@ function MiniRuntime() {
         R.clock = (R.clock || 0) + dt;
         if (!R.init && R.clock >= Math.max(0, +tg.delay || 0)) { R.init = true; fire = true; }
       }
+      else if (tg.type === 'touch' && state._inScr) {   // khối trên màn hình Menu / Game Over: kích hoạt khi bấm vào khối
+        if (b._tap) { b._tap = false; fire = true; }
+      }
       else if (tg.type === 'touch' && state.watch) {
         if (state.watch.id === b.id && !R.init) { R.init = true; fire = true; }
       }
@@ -1267,6 +1270,7 @@ function MiniRuntime() {
         };
         break;
       case 'playSound':
+        if (state._mute) break;   // đang tua nhanh (preview theo giây): không phát tiếng
         try {
           const AC = window.AudioContext || window.webkitAudioContext;
           if (AC) {
@@ -1711,7 +1715,13 @@ function MiniRuntime() {
       if (jump && it._onGround && !(it._customAnim && it._customAnim.lock)) {   // animation khoá di chuyển cũng khoá nhảy
         it._vy = -BASE_JUMP * it.jumpPower;
         it._onGround = false;
+        it._jumping = true;
         fireEvent(state, it, 'onJump');
+      }
+      if (it.jumpCut && it._jumping) {   // tuỳ chọn: đang bay lên mà thả nút nhảy → thôi bay lên, rơi luôn
+        const jumpHeld = !flying && (anyKey(keys, KEYS_U) || (keys['_joy_active'] && (keys['_joy_y'] || 0) < -0.65));
+        if (it._onGround || it._vy >= 0) it._jumping = false;
+        else if (!jumpHeld) { it._vy = 0; it._jumping = false; }
       }
       if (moveX !== 0) {
         const nf = moveX > 0 ? 1 : -1, tn = it.animations && it.animations.turn;
@@ -2202,6 +2212,7 @@ function MiniRuntime() {
     return (f && f.img && f.img.naturalWidth > 0) ? f.img : null;
   }
   function drawScrBlock(ctx, o, t) {   // khối trên màn hình: animation ảnh + Animation Kỹ Thuật chạy từ lúc màn hình hiện
+    if (o._live) { drawBlock(ctx, o, false); return; }   // đang chạy game: trạng thái (xf, frame, chạy chữ, ẩn/hiện...) do scrLogic cập nhật
     const an = o.animations && o.animations.default;
     if (an && an.frames && an.frames.length) { const n = an.frames.length, i = Math.floor(Math.max(0, t) * (an.fps || 8)); o._animFrame = an.loop === false ? Math.min(i, n - 1) : i % n; }
     if (o.isText) o._twT = (o.txt && +o.txt.speed > 0) ? Math.max(0, t) : null;
@@ -2255,6 +2266,44 @@ function MiniRuntime() {
   function screenOn(state) { return state.screen === 'menu' || state.screen === 'over'; }
   function worldRuns(state) { return !screenOn(state); }
   function initialScreen(ui, skipMenu) { return (!skipMenu && ui && ui.screens && ui.screens.menu.enabled) ? 'menu' : 'play'; }
+  /* ----- khối trên màn hình Menu / Game Over chạy cùng bộ máy với khối trong game (kích hoạt, hành động, tín hiệu, đổi thuộc tính, animation tuỳ chỉnh...) ----- */
+  const SCR_P = ['x', 'y', 'w', 'h', 'solid', 'hazard', 'hazardDmg'];
+  function scrBlocks(scr) { return ((scr && scr.objects) || []).filter(o => o.type === 'block'); }
+  function scrRestore(b) { if (b._p0) for (const k of SCR_P) b[k] = b._p0[k]; }
+  function scrClear(b) { b._ta = null; b._xf = null; b._hidden = false; b._customAnim = null; b._animFrame = 0; b._animTime = 0; b._tap = false; b._live = false; b._twT = null; }
+  function scrEnter(state, k) {
+    const bl = scrBlocks(state.ui.screens[k]);
+    for (const b of bl) {
+      if (!b._p0) { b._p0 = {}; for (const q of SCR_P) b._p0[q] = b[q]; }
+      scrRestore(b); scrClear(b); b._live = true;
+      if (b.isText && b.txt && +b.txt.speed > 0) b._twT = 0;
+    }
+    state._scrTw = []; state._scrK = k;
+  }
+  function scrLeave(state) {
+    const k = state._scrK; state._scrK = null;
+    if (k && state.ui && state.ui.screens && state.ui.screens[k]) for (const b of scrBlocks(state.ui.screens[k])) { b._live = false; b._xf = null; b._tap = false; }
+  }
+  function scrDone(state) {   // hết phiên chơi: trả khối trên màn hình về đúng lúc thiết kế
+    const S = state.ui && state.ui.screens; state._scrK = null; state._scrTw = [];
+    if (!S) return;
+    for (const k of ['menu', 'over']) for (const b of scrBlocks(S[k])) { scrRestore(b); scrClear(b); delete b._p0; if (b.isText) b._twT = null; }
+  }
+  function scrLogic(state, raw) {
+    const k = screenOn(state) ? state.screen : null;
+    if (state._scrK && state._scrK !== k) scrLeave(state);
+    if (!k) return;
+    if (state._scrK !== k) scrEnter(state, k);
+    const bl = scrBlocks(state.ui.screens[k]), dt = Math.min(0.05, Math.max(0, raw || 0));
+    const real = state.items, realTw = state._propTweens;
+    state.items = bl; state._propTweens = state._scrTw; state._inScr = true;   // bộ máy chỉ thấy các khối của màn hình này; thế giới game đứng yên
+    try { updateTechAnims(state, dt); for (const b of bl) updateBlock(b, dt); updateShake(state, dt); }
+    finally { state._scrTw = state._propTweens; state.items = real; state._propTweens = realTw; state._inScr = false; }
+  }
+  function scrShake(ctx, state) {
+    const sh = state.shakeScreen;
+    if (sh && sh.timeLeft > 0) { const k = sh.timeLeft / Math.max(0.001, sh.duration); ctx.translate((Math.random() - 0.5) * 2 * sh.intensity * k, (Math.random() - 0.5) * 2 * sh.intensity * k); }
+  }
   function updateScreens(state, raw) {   // đồng hồ màn hình + chuyển sang Game Over khi NV chính chết
     const S = state.ui && state.ui.screens; if (!S || state.watch) return;
     state._scrT = (state._scrT || 0) + raw;
@@ -2266,7 +2315,8 @@ function MiniRuntime() {
         if (state._overT >= (S.over.delay != null ? S.over.delay : 1)) { state.screen = 'over'; state._scrT = 0; state._scrDown = null; }
       } else state._overT = 0;
     }
-    screenMusicTick(state);
+    scrLogic(state, raw);
+    if (!state._mute) screenMusicTick(state);
   }
   function screenMusicTick(state) {   // phát nhạc của màn hình đang hiện, dừng (fade out) khi rời màn hình
     const S = state.ui.screens, M = state._sm || (state._sm = { cur: null, c: {} });
@@ -2288,7 +2338,13 @@ function MiniRuntime() {
     const scr = state.screen === 'menu' ? state.ui.screens.menu : (state.screen === 'over' ? state.ui.screens.over : null);
     if (!scr) return null;
     const hit = () => { for (let i = scr.objects.length - 1; i >= 0; i--) { const o = scr.objects[i]; if (o.type === 'button' && hitBtn(o, p)) return o; } return null; };
-    if (kind === 'down') { const o = hit(); state._scrDown = o ? o.id : null; return null; }
+    if (kind === 'down') {
+      for (let i = scr.objects.length - 1; i >= 0; i--) {   // bấm vào khối (trên cùng) → kích hoạt "Khi bấm vào khối"
+        const o = scr.objects[i]; if (o.type !== 'block' || !o._live || o._hidden) continue;
+        const bb = getBounds(o); if (p.x >= bb.x && p.x <= bb.x + bb.w && p.y >= bb.y && p.y <= bb.y + bb.h) { o._tap = true; break; }
+      }
+      const o = hit(); state._scrDown = o ? o.id : null; return null;
+    }
     const id = state._scrDown; state._scrDown = null;
     if (!id) return null;
     const o = hit(); if (!o || o.id !== id) return null;
@@ -2307,7 +2363,7 @@ function MiniRuntime() {
     ctx.clearRect(0, 0, VW, VH);
     ctx.fillStyle = '#0e1116';
     ctx.fillRect(0, 0, VW, VH);
-    if (!editor && state.screen === 'menu' && state.ui && state.ui.screens) { drawScreen(ctx, state.ui.screens.menu, state._scrT || 0, state._scrDown, false); return; }
+    if (!editor && state.screen === 'menu' && state.ui && state.ui.screens) { ctx.save(); scrShake(ctx, state); drawScreen(ctx, state.ui.screens.menu, state._scrT || 0, state._scrDown, false); ctx.restore(); return; }
 
     // Screen shake
     ctx.save();
@@ -2402,7 +2458,7 @@ function MiniRuntime() {
       if (fx.letter > 0) { const hb = Math.round(VH * fx.letter); ctx.fillStyle = '#000'; ctx.fillRect(0, 0, VW, hb); ctx.fillRect(0, VH - hb, VW, hb); }
       if (fx.fade > 0) { ctx.save(); ctx.globalAlpha = fx.fade; ctx.fillStyle = fx.fadeColor || '#000'; ctx.fillRect(0, 0, VW, VH); ctx.restore(); }
     }
-    if (!editor && state.screen === 'over' && state.ui && state.ui.screens) { drawScreen(ctx, state.ui.screens.over, state._scrT || 0, state._scrDown, true); return; }
+    if (!editor && state.screen === 'over' && state.ui && state.ui.screens) { ctx.save(); scrShake(ctx, state); drawScreen(ctx, state.ui.screens.over, state._scrT || 0, state._scrDown, true); ctx.restore(); return; }
     if (!editor || opts.forceUIDraw) drawUI(ctx, state);
   }
 
@@ -2410,7 +2466,7 @@ function MiniRuntime() {
     get VW() { return VW; }, get VH() { return VH; }, viewDims, setView,
     BASE_SPEED, BASE_JUMP, BASE_GRAVITY,
     getProp, PROP_DEFS, evalCam, updateCamAnim,
-    defaultUI, normalizeUI, defaultScreens, screenFrames, unlockScreenMusic, stopScreenMusic, drawScreen, screenOn, worldRuns, initialScreen, updateScreens, screenPointer, UI_MAIN, UI_MAIN_DEF, btnPath, hitBtn, btnImg, drawBtnImg,
+    defaultUI, normalizeUI, defaultScreens, screenFrames, unlockScreenMusic, stopScreenMusic, drawScreen, screenOn, worldRuns, initialScreen, updateScreens, screenPointer, scrDone, UI_MAIN, UI_MAIN_DEF, btnPath, hitBtn, btnImg, drawBtnImg,
     getBounds, getHitboxes, aabb, damage,
     resolveCollisions, updateItem, updateBlock,
     updateProjectiles, updateCamera,
@@ -2880,10 +2936,11 @@ function openHitboxModal(item) {
   const s = Math.max(1, Math.min(maxW / item.w, maxH / item.h, 12));
   hitboxState.scale = s;
 
-  hitboxCanvas.width = item.w;
-  hitboxCanvas.height = item.h;
-  hitboxCanvas.style.width  = Math.round(item.w * s) + 'px';
-  hitboxCanvas.style.height = Math.round(item.h * s) + 'px';
+  const cw = Math.max(1, Math.ceil(item.w)), ch = Math.max(1, Math.ceil(item.h));
+  hitboxCanvas.width = cw;
+  hitboxCanvas.height = ch;
+  hitboxCanvas.style.width  = Math.round(cw * s) + 'px';
+  hitboxCanvas.style.height = Math.round(ch * s) + 'px';
   hitboxCanvas.style.imageRendering = s >= 4 ? 'pixelated' : 'auto';
 
   redrawHitboxCanvas();
@@ -3134,7 +3191,10 @@ function mergeGridToRects(grid, cols, rows, cellSize, W, H) {
   return rects;
 }
 
-function autoDetectHitboxes(image, W, H, cellSize, alphaThreshold) {
+/* W/H của item có thể là số lẻ (độ to/nhỏ %): quét pixel ở kích thước NGUYÊN rồi quy hitbox về kích thước thật */
+function hbScaleRects(rects, sx, sy) { return (sx === 1 && sy === 1) ? rects : rects.map(r => ({ x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy })); }
+function autoDetectHitboxes(image, W0, H0, cellSize, alphaThreshold) {
+  const W = Math.max(1, Math.ceil(W0)), H = Math.max(1, Math.ceil(H0));
   const cnv = document.createElement('canvas');
   cnv.width = W; cnv.height = H;
   const c2 = cnv.getContext('2d');
@@ -3144,11 +3204,12 @@ function autoDetectHitboxes(image, W, H, cellSize, alphaThreshold) {
   const alpha = new Uint8ClampedArray(W * H);
   for (let i = 0; i < W * H; i++) alpha[i] = data[i * 4 + 3];
   const { grid, cols, rows } = buildGridFromAlpha(alpha, W, H, cellSize, alphaThreshold);
-  return mergeGridToRects(grid, cols, rows, cellSize, W, H);
+  return hbScaleRects(mergeGridToRects(grid, cols, rows, cellSize, W, H), W0 / W, H0 / H);
 }
 
 /* Mỗi frame một bộ hitbox riêng (Map frame → rects) */
-function autoDetectPerFrame(item, W, H, cell, thr) {
+function autoDetectPerFrame(item, W0, H0, cell, thr) {
+  const W = Math.max(1, Math.ceil(W0)), H = Math.max(1, Math.ceil(H0));
   const sets = new Map();
   const cnv = document.createElement('canvas'); cnv.width = W; cnv.height = H;
   const c2 = cnv.getContext('2d');
@@ -3159,12 +3220,13 @@ function autoDetectPerFrame(item, W, H, cell, thr) {
     const alpha = new Uint8ClampedArray(W * H);
     for (let i = 0; i < W * H; i++) alpha[i] = data[i * 4 + 3];
     const g = buildGridFromAlpha(alpha, W, H, cell, thr);
-    sets.set(f, mergeGridToRects(g.grid, g.cols, g.rows, cell, W, H));
+    sets.set(f, hbScaleRects(mergeGridToRects(g.grid, g.cols, g.rows, cell, W, H), W0 / W, H0 / H));
   }
   return sets;
 }
 /* Union alpha of ALL frames → hitbox mặc định (dự phòng) */
-function autoDetectAllFrames(item, W, H, cellSize, alphaThreshold) {
+function autoDetectAllFrames(item, W0, H0, cellSize, alphaThreshold) {
+  const W = Math.max(1, Math.ceil(W0)), H = Math.max(1, Math.ceil(H0));
   const allFrames = collectAllFrames(item);
   if (!allFrames.length) return null;
   const cnv = document.createElement('canvas');
@@ -3182,7 +3244,7 @@ function autoDetectAllFrames(item, W, H, cellSize, alphaThreshold) {
     }
   }
   const { grid, cols, rows } = buildGridFromAlpha(alpha, W, H, cellSize, alphaThreshold);
-  return mergeGridToRects(grid, cols, rows, cellSize, W, H);
+  return hbScaleRects(mergeGridToRects(grid, cols, rows, cellSize, W, H), W0 / W, H0 / H);
 }
 
 function hbAutoDetect() {
@@ -3297,7 +3359,7 @@ function makeSprite(o) {
       useGravity: false, bulletGravity: 5
     },
     botRange: 150, botPatrol: 80, noPush: false, ai: {},
-    speed: 1, jumpPower: 1, gravity: 1,
+    speed: 1, jumpPower: 1, gravity: 1, jumpCut: false,
     hp: 92, maxHp: 92, iframe: 1,
     _vx: 0, _vy: 0, _onGround: false, _facing: 1,
     _state: 'idle', _invuln: 0, _dead: false, _shootCd: 0, _shootAnimTime: 0,
@@ -3415,6 +3477,8 @@ function layerCleanup() {
   if (LayerDrag.card) LayerDrag.card.style.display = '';
   LayerDrag.ghost = LayerDrag.ph = LayerDrag.card = null;
 }
+function scrEditKey() { return (State.tab === 'ui' && State.uiScreen && State.uiScreen !== 'hud' && State.ui.screens[State.uiScreen]) ? State.uiScreen : null; }
+function layerList() { const k = scrEditKey(); return k ? State.ui.screens[k].objects : State.items; }   // mảng đang hiển thị trên thanh thẻ
 function layerDragEnd(cancel) {
   clearTimeout(LayerDrag.t); LayerDrag.t = null;
   if (LayerDrag.active) {
@@ -3425,13 +3489,15 @@ function layerDragEnd(cancel) {
         if (c === LayerDrag.ph) ids.push(LayerDrag.id);
         else if (c.classList.contains('layer-card') && c !== LayerDrag.card && c.dataset.id) ids.push(c.dataset.id);
       }
-      const next = ids.reverse().map(id => State.items.find(i => i.id === id)).filter(Boolean);   // thẻ hiển thị từ trên cùng → dưới cùng
-      if (next.length === State.items.length && next.some((it, k) => it !== State.items[k])) { State.items.splice(0, State.items.length, ...next); changed = true; }
+      const arr = layerList();
+      const next = ids.reverse().map(id => arr.find(i => i.id === id)).filter(Boolean);   // thẻ hiển thị từ trên cùng → dưới cùng
+      if (next.length === arr.length && next.some((it, k) => it !== arr[k])) { arr.splice(0, arr.length, ...next); changed = true; }
     }
     layerCleanup();
     LayerDrag.ended = Date.now();
     LayerDrag.active = false; LayerDrag.id = null;
     renderLayers();
+    if (changed && scrEditKey()) renderInspector();
     if (changed) { scheduleSave(); toast('Đã đổi thứ tự lớp', 'ok', 1500); }
     return;
   }
@@ -3442,6 +3508,16 @@ function layerDragMove(x, y) {
   g.style.left = (x - LayerDrag.dx) + 'px'; g.style.top = (y - LayerDrag.dy) + 'px';
   const box = ph.parentNode; if (!box) return;
   const cards = Array.from(box.children).filter(c => c.classList.contains('layer-card') && c !== LayerDrag.card && c !== ph);
+  if (box.classList.contains('scr-grid')) {   // lưới nhiều hàng: chèn theo thẻ gần con trỏ nhất
+    let best = null, bd = Infinity;
+    for (const c of cards) { const r = c.getBoundingClientRect(), d = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2)); if (d < bd) { bd = d; best = c; } }
+    let want = null;
+    if (best) { const r = best.getBoundingClientRect(); want = x < r.left + r.width / 2 ? best : (cards[cards.indexOf(best) + 1] || null); }
+    if (want ? ph.nextSibling !== want : ph !== box.lastChild) box.insertBefore(ph, want || null);
+    const se = document.getElementById('inspector'), sr = se.getBoundingClientRect(), edge = 44;
+    LayerDrag.sc = y < sr.top + edge ? -10 : y > sr.bottom - edge ? 10 : 0; LayerDrag.vert = true;
+    return;
+  }
   const vertical = cards.length > 1 && Math.abs(cards[0].getBoundingClientRect().top - cards[1].getBoundingClientRect().top) > 10;
   let before = null;
   for (const c of cards) { const r = c.getBoundingClientRect(), mid = vertical ? (r.top + r.height / 2) : (r.left + r.width / 2); if ((vertical ? y : x) < mid) { before = c; break; } }
@@ -3469,12 +3545,87 @@ function layerDragStart(card, id, x, y) {
   const ph = document.createElement('div'); ph.className = 'layer-card'; ph.style.cssText = 'flex:0 0 auto;width:' + r.width + 'px;height:' + r.height + 'px;border:2px dashed #c9a55e;background:rgba(201,165,94,.12);box-sizing:border-box;';
   box.insertBefore(ph, card); card.style.display = 'none';   // thẻ gốc ẩn (không gỡ khỏi DOM để chuỗi sự kiện cảm ứng không bị đứt)
   Object.assign(LayerDrag, { active: true, id, ghost, ph, card, dx: x - r.left, dy: y - r.top, sc: 0 });
-  LayerDrag.scr = setInterval(() => { if (LayerDrag.sc) { if (LayerDrag.vert) box.scrollTop += LayerDrag.sc; else box.scrollLeft += LayerDrag.sc; } }, 30);
+  const se = box.classList.contains('scr-grid') ? document.getElementById('inspector') : box;   // lưới thẻ trong inspector: cuộn cả bảng
+  LayerDrag.scr = setInterval(() => { if (LayerDrag.sc) { if (LayerDrag.vert) se.scrollTop += LayerDrag.sc; else se.scrollLeft += LayerDrag.sc; } }, 30);
   try { if (navigator.vibrate) navigator.vibrate(15); } catch (_) {}
+}
+function scrThumbUrl(o) {
+  const fr = m => (m && m.frames && m.frames[0] && m.frames[0].url) || null;
+  if (o.type === 'button') return fr(o.imgs && o.imgs.up);
+  if (o.type === 'image') return fr(o.media);
+  return fr(o.animations && o.animations.default) || (o.tex && o.tex.all && o.tex.all.url) || null;
+}
+function scrAddObject(type) {   // thêm vật thể vào màn hình Menu / Game Over đang sửa
+  const k = scrEditKey(); if (!k) return;
+  const scr = State.ui.screens[k], isOver = k === 'over'; let o;
+  if (type === 'button') o = scrBtnDefault(isOver ? 'restart' : 'start', 'Nút', VW / 2, VH / 2);
+  else if (type === 'image') o = { id: uid(), type: 'image', x: VW / 2, y: VH / 2 - 60, w: 160, h: 80, media: null };
+  else {
+    const isText = type === 'text', nb = scr.objects.filter(q => q.type === 'block').length + 1;
+    o = { id: uid(), type: 'block', kind: 'block', name: (isText ? 'Text ' : 'Khối ') + nb, x: VW / 2, y: VH / 2, w: 120, h: 60, solid: false, hazard: false, hazardDmg: 0, hitboxes: [],
+      tex: { all: null, top: null, bottom: null, left: null, right: null }, animations: { default: emptyAnim() }, techAnim: null, _animFrame: 0 };
+    if (isText) { o.isText = true; o.txt = sanitizeTxt({}); refreshTextSize(o); }
+  }
+  scr.objects.push(o); State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; State._scrScroll = true;
+  renderInspector(); scheduleSave();
+}
+function scrAddMenu(anchor) {   // bảng chọn loại vật thể khi bấm dấu ＋
+  const old = document.getElementById('scrAddMenu'); if (old) { old.remove(); return; }
+  const m = document.createElement('div'); m.id = 'scrAddMenu';
+  const r = anchor.getBoundingClientRect();
+  m.style.cssText = 'position:fixed;z-index:3000;display:flex;flex-direction:column;gap:6px;padding:8px;background:#1d1b15;border:1px solid #c9a55e;border-radius:10px;box-shadow:0 8px 22px rgba(0,0,0,.6);left:' + Math.max(6, Math.min(r.left, window.innerWidth - 170)) + 'px;bottom:' + (window.innerHeight - r.top + 8) + 'px;';
+  const close = () => { m.remove(); document.removeEventListener('pointerdown', away, true); };
+  const away = (e) => { if (!m.contains(e.target) && e.target !== anchor) close(); };
+  for (const [t, label] of [['button', '＋ Nút'], ['image', '＋ Ảnh / vật thể'], ['block', '＋ Khối'], ['text', '＋ Text']]) {
+    const b = el('button', 'btn' + (t === 'button' ? ' accent' : ''), label); b.style.minWidth = '150px';
+    b.onclick = () => { close(); scrAddObject(t); };
+    m.appendChild(b);
+  }
+  document.body.appendChild(m);
+  setTimeout(() => document.addEventListener('pointerdown', away, true), 0);
+}
+function scrCardEl(scr, o, sel, onTap) {   // 1 thẻ vật thể của màn hình Menu / Game Over (thanh dưới + lưới trong inspector)
+  const card = document.createElement('div');
+  card.className = 'layer-card' + (sel ? ' sel' : ''); card.dataset.id = o.id;
+  card.onclick = () => { if (Date.now() - LayerDrag.ended < 350) return; onTap(); };
+  card.addEventListener('pointerdown', (e) => {
+    if (e.target.classList && e.target.classList.contains('del')) return;
+    layerDragEnd(true);
+    LayerDrag.sx = e.clientX; LayerDrag.sy = e.clientY;
+    LayerDrag.t = setTimeout(() => {
+      LayerDrag.t = null; layerDragStart(card, o.id, LayerDrag.sx, LayerDrag.sy);
+      toast('Kéo thẻ tới giữa 2 thẻ (chỗ trống mở ra) rồi thả', 'ok', 1800);
+    }, 450);
+  });
+  const thumb = document.createElement('div'); thumb.className = 'thumb';
+  const url = scrThumbUrl(o);
+  if (url) { const img = document.createElement('img'); img.src = url; thumb.appendChild(img); }
+  else thumb.textContent = o.type === 'button' ? 'NÚT' : o.type === 'image' ? 'ẢNH' : (o.isText ? 'Aa' : 'KH');
+  card.appendChild(thumb);
+  const nm = document.createElement('div'); nm.className = 'nm';
+  nm.textContent = o.type === 'button' ? (o.label || 'Nút') : o.type === 'image' ? 'Ảnh' : (o.name || 'Khối');
+  card.appendChild(nm);
+  const del = document.createElement('div'); del.className = 'del'; del.textContent = '×';
+  del.onclick = ev => { ev.stopPropagation(); const j = scr.objects.indexOf(o); if (j >= 0) scr.objects.splice(j, 1); if (sel) State.uiSelected = null; renderInspector(); scheduleSave(); };
+  card.appendChild(del);
+  return card;
+}
+function scrSelect(o) { State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; }
+function renderScreenLayers(host, k) {
+  const scr = State.ui.screens[k];
+  for (let i = scr.objects.length - 1; i >= 0; i--) {
+    const o = scr.objects[i], sel = !!(State.uiSelected && State.uiSelected.kind === 'scr' && State.uiSelected.key === o.id);
+    host.appendChild(scrCardEl(scr, o, sel, () => { scrSelect(o); State._scrScroll = true; document.getElementById('inspector').classList.remove('hidden'); renderInspector(); }));
+  }
+  const add = document.createElement('div'); add.className = 'layer-add'; add.textContent = '＋';
+  add.onclick = () => scrAddMenu(add);
+  host.appendChild(add);
 }
 function renderLayers() {
   const el = document.getElementById('layers');
   el.innerHTML = '';
+  const sk = scrEditKey(); State._layersMode = sk || 'items';
+  if (sk) { renderScreenLayers(el, sk); return; }
   for (let i = State.items.length - 1; i >= 0; i--) {
     const item = State.items[i];
     const card = document.createElement('div');
@@ -3643,6 +3794,15 @@ function texSlot(item, key) {
   wrap.appendChild(btns);
   return wrap;
 }
+/* Chữ hướng dẫn: đóng khung cyan, bo góc (inspector, popup, mô tả). Chế độ sáng tự đảo màu cùng cả bảng */
+const HINT_CSS = 'html:not(.hint-off) :is(.ev-hint,.event-card .ev-hint,.modal .hint,.modal-box>p:not([style*="font-weight"])){box-sizing:border-box;display:block;font-size:12px;line-height:1.5;color:#dbdee1;background:#2b2d31;' +
+  'border:1px solid rgba(255,255,255,.07);border-left:4px solid #22d3ee;border-radius:4px;padding:8px 12px 10px;margin:8px 0;}' +
+  'html:not(.hint-off) :is(.ev-hint,.event-card .ev-hint,.modal .hint)::before{content:"Chỉ dẫn";display:block;font-weight:700;font-size:12px;color:#fff;margin-bottom:3px;}' +
+  'html:not(.hint-off) :is(.ev-hint,.modal .hint,.modal-box>p) :is(b,code){color:#fff;}' +
+  'html:not(.hint-off) .modal .hint code{background:rgba(0,0,0,.35);border-radius:3px;}' +
+  'html.hint-off :is(.ev-hint,.event-card .ev-hint,.modal .hint,.modal-box>p:not([style*="font-weight"])){display:none !important;}';   // tắt = ẩn luôn cả chữ chỉ dẫn
+function applyHintEmbed() { document.documentElement.classList.toggle('hint-off', Settings.get().hintEmbed === false); }
+function injectHintCss() { if (!document.getElementById('hintStyle')) { const st = document.createElement('style'); st.id = 'hintStyle'; st.textContent = HINT_CSS; (document.head || document.body).appendChild(st); } applyHintEmbed(); }
 function hitboxButton(item) {
   const wrap = el('div');
   wrap.style.cssText = 'background:#0d1017;border:1px solid #262d3f;border-radius:9px;padding:8px;margin-top:4px;';
@@ -4025,6 +4185,7 @@ function renderInspector() {
   tabs.appendChild(tScene); tabs.appendChild(tUI); tabs.appendChild(tCam);
   root.appendChild(tabs);
 
+  if (!LayerDrag.active && (State.tab === 'ui' || (scrEditKey() || 'items') !== State._layersMode)) renderLayers();   // thanh thẻ đổi theo màn hình đang sửa
   if (State.tab === 'ui') { renderUIInspector(root); return; }
   if (State.tab === 'cam') { renderCamInspector(root); return; }
 
@@ -4048,8 +4209,8 @@ function renderSpriteInspector(root, item) {
 
   sizeSection(root, item, () => {
     const sg = el('div', 'grid4');
-    sg.appendChild(row('W', numInput(item.w, v => { item.w = Math.max(4,v); if (!item.hitboxes || !item.hitboxes.length) item.hb.hw = item.w/2; }, 1, 4)));
-    sg.appendChild(row('H', numInput(item.h, v => { item.h = Math.max(4,v); if (!item.hitboxes || !item.hitboxes.length) item.hb.hh = item.h/2; }, 1, 4)));
+    sg.appendChild(row('W', numInput(item.w, v => { const ow = item.w, oh = item.h; item.w = Math.max(4,v); rescaleHitboxes(item, ow, oh); if (!item.hitboxes || !item.hitboxes.length) item.hb.hw = item.w/2; }, 1, 4)));
+    sg.appendChild(row('H', numInput(item.h, v => { const ow = item.w, oh = item.h; item.h = Math.max(4,v); rescaleHitboxes(item, ow, oh); if (!item.hitboxes || !item.hitboxes.length) item.hb.hh = item.h/2; }, 1, 4)));
     root.appendChild(sg);
   });
 
@@ -4164,6 +4325,8 @@ function renderSpriteInspector(root, item) {
   root.appendChild(row('Tốc độ',      numInput(item.speed,     v => item.speed     = Math.max(0, v), 0.1, 0)));
   root.appendChild(row('Độ cao nhảy', numInput(item.jumpPower, v => item.jumpPower = Math.max(0, v), 0.1, 0)));
   root.appendChild(row('Trọng lực',   numInput(item.gravity,   v => item.gravity   = Math.max(0, v), 0.1, 0)));
+  root.appendChild(row('Thả nút nhảy giữa chừng thì rơi luôn', checkbox(!!item.jumpCut, v => { item.jumpCut = v; })));
+  root.appendChild(el('div', 'ev-hint', 'Bật: đang bay lên mà thả nút nhảy thì nhân vật thôi bay lên và rơi xuống ngay (chạm nhẹ = nhảy thấp, giữ lâu = nhảy cao). Chỉ có tác dụng với nhân vật do người chơi điều khiển.'));
 
   root.appendChild(sectionHeader('Máu & Hiển thị'));
   root.appendChild(row('HP tối đa', numInput(item.maxHp, v => {
@@ -4225,6 +4388,14 @@ function nativeSize(it) {   // kích thước gốc của ảnh đầu tiên (id
   const t = it.tex && it.tex.all; if (t && t.img && t.img.naturalWidth) return { w: t.img.naturalWidth, h: t.img.naturalHeight };
   return null;
 }
+function rescaleHitboxes(it, ow, oh) {   // đổi W/H → co giãn hitbox (mặc định + riêng từng frame) theo tỉ lệ mới
+  if (!(ow > 0) || !(oh > 0) || !(it.w > 0) || !(it.h > 0)) return;
+  const kx = it.w / ow, ky = it.h / oh; if (Math.abs(kx - 1) < 1e-9 && Math.abs(ky - 1) < 1e-9) return;
+  const sc = a => { if (a) for (const h of a) { h.ox *= kx; h.w *= kx; h.oy *= ky; h.h *= ky; } };
+  sc(it.hitboxes);
+  for (const f of collectFrameObjs(it)) sc(f.hitboxes);
+  if (it.kind === 'sprite' && it.hb && it.hitboxes && it.hitboxes.length) { it.hb.ox *= kx; it.hb.hw *= kx; it.hb.oy *= ky; it.hb.hh *= ky; }
+}
 function applyUnified(it, recalc) {   // tuỳ chọn dự án: W/H = kích thước gốc ảnh × độ to/nhỏ %
   if (!State.opts.unifiedSize || it.isText || (it.kind !== 'sprite' && it.kind !== 'block')) return;
   const nat = nativeSize(it); if (!nat) return;
@@ -4237,7 +4408,7 @@ function sizeSection(root, item, wh) {   // wh(): thêm lưới W/H cũ khi chư
   const nat = State.opts.unifiedSize ? nativeSize(item) : null;
   if (nat) {
     applyUnified(item);
-    root.appendChild(row('Độ to/nhỏ (%)', numInput(item.sizePct, v => { item.sizePct = Math.max(1, Math.min(5000, v)); applyUnified(item); }, 5, 1)));
+    root.appendChild(row('Độ to/nhỏ (%)', numInput(item.sizePct, v => { const ow = item.w, oh = item.h; item.sizePct = Math.max(1, Math.min(5000, v)); applyUnified(item); rescaleHitboxes(item, ow, oh); }, 5, 1)));
     root.appendChild(el('div', 'ev-hint', 'Ảnh gốc ' + nat.w + '×' + nat.h + ' → đang ' + Math.round(item.w) + '×' + Math.round(item.h) + ' (100% = đúng kích thước ảnh).'));
   } else {
     wh();
@@ -4252,8 +4423,8 @@ function renderBlockInspector(root, item, sc) {   // sc = {} khi là khối trê
   if (item.isText) { root.appendChild(sectionHeader('Kích thước')); root.appendChild(el('div', 'ev-hint', 'Hộp chữ tự vừa khít nội dung: ' + Math.round(item.w) + '×' + Math.round(item.h) + ' (đổi bằng cỡ chữ / font / số chữ mỗi dòng).')); }
   else sizeSection(root, item, () => {
     const sg = el('div', 'grid4');
-    sg.appendChild(row('W', numInput(item.w, v => item.w = Math.max(4, v), 1, 4)));
-    sg.appendChild(row('H', numInput(item.h, v => item.h = Math.max(4, v), 1, 4)));
+    sg.appendChild(row('W', numInput(item.w, v => { const ow = item.w, oh = item.h; item.w = Math.max(4, v); rescaleHitboxes(item, ow, oh); }, 1, 4)));
+    sg.appendChild(row('H', numInput(item.h, v => { const ow = item.w, oh = item.h; item.h = Math.max(4, v); rescaleHitboxes(item, ow, oh); }, 1, 4)));
     root.appendChild(sg);
   });
 
@@ -4303,7 +4474,7 @@ function renderBlockInspector(root, item, sc) {   // sc = {} khi là khối trê
     ? (item.techAnim.steps.length + ' bước · ' + RT.techSchedule(item.techAnim, item).total.toFixed(2) + 's · ' + (item.techAnim.enabled ? 'đang bật' : 'đang tắt'))
     : 'Chưa có animation kỹ thuật.';
   root.appendChild(el('div', 'ev-hint', tsum));
-  if (sc) root.appendChild(el('div', 'ev-hint', 'Trên màn hình này: animation chạy từ lúc màn hình hiện ra (trễ = ô "trễ" của kích hoạt "Bắt đầu"); phần hành động/điều kiện của game không có tác dụng.'));
+  if (sc) root.appendChild(el('div', 'ev-hint', 'Trên màn hình này, khối chạy như khối trong game: kích hoạt (hiện ra / bấm vào khối / tín hiệu / biến), hành động (rung màn, animation tuỳ chỉnh, tín hiệu, hiện/ẩn, biến, âm thanh, đổi thuộc tính, chạy khối khác) đều có tác dụng. Hành động chỉ nhắm được các khối cùng màn hình này; nhân vật và khối của game đứng yên phía sau.'));
   const tbtn = el('button', 'btn accent full', 'Mở Animation Kỹ Thuật');
   tbtn.onclick = () => openTechModal(item);
   root.appendChild(tbtn);
@@ -4533,12 +4704,21 @@ function renderScreenInspector(root, k) {
   };
   root.appendChild(addM);
   root.appendChild(el('div', 'ev-hint', 'Nhạc phát khi màn hình này hiện ra và tự dừng (fade out) khi rời đi. Lưu ý: trình duyệt chỉ cho phát âm thanh sau khi người chơi chạm màn hình ít nhất 1 lần, nên nhạc Menu có thể chỉ bắt đầu sau cú chạm đầu tiên.'));
-  root.appendChild(sectionHeader('Nút & vật thể (' + scr.objects.length + ') — kéo trên màn hình để dời'));
+  root.appendChild(sectionHeader('Nút & vật thể (' + scr.objects.length + ') — bấm thẻ để mở thuộc tính, nhấn giữ để kéo đổi lớp'));
+  const grid = el('div', 'scr-grid'); grid.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;padding:6px 2px 10px;';
+  for (let i = scr.objects.length - 1; i >= 0; i--) {
+    const o = scr.objects[i], sel = !!(State.uiSelected && State.uiSelected.kind === 'scr' && State.uiSelected.key === o.id);
+    grid.appendChild(scrCardEl(scr, o, sel, () => { if (sel) State.uiSelected = null; else scrSelect(o); renderInspector(); }));   // bấm lại thẻ đang mở = thu gọn
+  }
+  root.appendChild(grid);
+  let anySel = false;
   scr.objects.forEach((o, i) => {
     const sel = State.uiSelected && State.uiSelected.kind === 'scr' && State.uiSelected.key === o.id;
+    if (!sel) return;
+    anySel = true;
     const card = el('div'); card.style.cssText = 'background:#0d1017;border:1px solid ' + (sel ? '#ffb86b' : '#262d3f') + ';padding:6px;margin-bottom:6px;';
-    const hd = el('button', 'btn-mini', (o.type === 'button' ? 'Nút: ' + (o.label || '') : o.type === 'block' ? (o.isText ? 'Text: ' : 'Khối: ') + (o.name || '') : 'Ảnh / vật thể ' + (i + 1)) + (sel ? '  ●' : '')); hd.style.cssText += 'width:100%;margin-bottom:4px;text-align:left;';
-    hd.onclick = () => { State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; renderInspector(); };
+    const hd = el('button', 'btn-mini', '▲ Thu gọn · ' + (o.type === 'button' ? 'Nút: ' + (o.label || '') : o.type === 'block' ? (o.isText ? 'Text: ' : 'Khối: ') + (o.name || '') : 'Ảnh / vật thể ' + (i + 1))); hd.style.cssText += 'width:100%;margin-bottom:4px;text-align:left;';
+    hd.onclick = () => { State.uiSelected = null; renderInspector(); };
     card.appendChild(hd);
     if (o.type === 'button') {
       card.appendChild(row('Nhãn', textInput(o.label, v => o.label = v)));
@@ -4569,22 +4749,12 @@ function renderScreenInspector(root, k) {
     const del = el('button', 'btn-mini danger', 'Xoá'); del.style.flex = '1'; del.onclick = () => { scr.objects.splice(i, 1); State.uiSelected = null; renderInspector(); scheduleSave(); };
     bx.appendChild(up); bx.appendChild(dn); bx.appendChild(del); card.appendChild(bx);
     root.appendChild(card);
+    if (State._scrScroll) { State._scrScroll = false; setTimeout(() => { try { grid.scrollIntoView({ block: 'start' }); } catch (_) {} }, 0); }
   });
-  const addB = el('button', 'btn accent full', '＋ Thêm nút');
-  addB.onclick = () => { const o = scrBtnDefault(isOver ? 'restart' : 'start', 'Nút', VW / 2, VH / 2); scr.objects.push(o); State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; renderInspector(); scheduleSave(); };
-  root.appendChild(addB);
-  const addI = el('button', 'btn full', '＋ Thêm ảnh / vật thể'); addI.style.marginTop = '6px';
-  addI.onclick = () => { const o = { id: uid(), type: 'image', x: VW / 2, y: VH / 2 - 60, w: 160, h: 80, media: null }; scr.objects.push(o); State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; renderInspector(); scheduleSave(); };
-  root.appendChild(addI);
-  const mkBlk = (isText) => {
-    const nb = scr.objects.filter(q => q.type === 'block').length + 1;
-    const o = { id: uid(), type: 'block', kind: 'block', name: (isText ? 'Text ' : 'Khối ') + nb, x: VW / 2, y: VH / 2, w: 120, h: 60, solid: false, hazard: false, hazardDmg: 0, hitboxes: [],
-      tex: { all: null, top: null, bottom: null, left: null, right: null }, animations: { default: emptyAnim() }, techAnim: null, _animFrame: 0 };
-    if (isText) { o.isText = true; o.txt = sanitizeTxt({}); refreshTextSize(o); }
-    scr.objects.push(o); State.uiSelected = { kind: 'scr', key: o.id, x: o.x, y: o.y }; renderInspector(); scheduleSave();
-  };
-  const addK = el('button', 'btn full', '＋ Thêm khối'); addK.style.marginTop = '6px'; addK.onclick = () => mkBlk(false); root.appendChild(addK);
-  const addT = el('button', 'btn full', '＋ Thêm Text'); addT.style.marginTop = '6px'; addT.onclick = () => mkBlk(true); root.appendChild(addT);
+  if (!anySel) root.appendChild(el('div', 'ev-hint', 'Bấm một thẻ (hoặc chạm vật thể trên màn hình) để mở bảng thuộc tính. Thêm Nút / Ảnh / Khối / Text bằng các nút bên dưới hoặc dấu ＋ ở thanh dưới màn hình.'));
+  for (const [t, label, cls] of [['button', '＋ Thêm nút', 'btn accent full'], ['image', '＋ Thêm ảnh / vật thể', 'btn full'], ['block', '＋ Thêm khối', 'btn full'], ['text', '＋ Thêm Text', 'btn full']]) {   // nút thêm cũ giữ nguyên (thanh thẻ phía dưới có ＋ làm cùng việc)
+    const bt = el('button', cls, label); if (t !== 'button') bt.style.marginTop = '6px'; bt.onclick = () => scrAddObject(t); root.appendChild(bt);
+  }
   const rp = el('button', 'btn full', '↻ Chạy lại animation (xem thử)'); rp.style.marginTop = '6px'; rp.onclick = () => { State.uiScrT0 = performance.now(); }; root.appendChild(rp);
   const rs = el('button', 'btn danger full', '↺ Reset màn hình này'); rs.style.marginTop = '6px';
   rs.onclick = () => { if (!confirm('Xoá hết nội dung màn hình này?')) return; State.ui.screens[k] = RT.defaultScreens()[k]; State.uiSelected = null; renderInspector(); scheduleSave(); };
@@ -4822,7 +4992,7 @@ function refreshAll() { renderLayers(); renderInspector(); }
 /* ============================================================
    PLAY / STOP
    ============================================================ */
-const SNAP_KEYS = ['x', 'y', 'w', 'h', 'control', 'noPush', 'camera', 'botRange', 'botPatrol', 'speed', 'jumpPower', 'gravity', 'hp', 'maxHp', 'hpMode', 'iframe', 'solid', 'hazard', 'hazardDmg', 'sizePct'];
+const SNAP_KEYS = ['x', 'y', 'w', 'h', 'control', 'noPush', 'camera', 'botRange', 'botPatrol', 'speed', 'jumpPower', 'gravity', 'jumpCut', 'hp', 'maxHp', 'hpMode', 'iframe', 'solid', 'hazard', 'hazardDmg', 'sizePct'];
 function snapProps(it) {   // chụp thuộc tính lúc thiết kế (hành động "Đổi thuộc tính" sẽ làm đổi chúng khi chạy game)
   const o = { f: {}, ai: JSON.parse(JSON.stringify(it.ai || {})), shoot: it.shoot ? JSON.parse(JSON.stringify(it.shoot)) : null, hb: it.hb ? Object.assign({}, it.hb) : null };
   for (const k of SNAP_KEYS) if (k in it) o.f[k] = it[k];
@@ -4880,12 +5050,15 @@ function play(opts) {
   State._camR = null; State._camFx = null; State._pfx = null; State._camFollow = true; State._camK = 1; State._camBounds = null;
   if (State.bgmCtl) State.bgmCtl.stopAll();
   State._bgmDead = false;
-  State.bgmCtl = RT.createBGM(State.music.tracks);
+  State.bgmCtl = (opts && opts.silent) ? null : RT.createBGM(State.music.tracks);
   RT.stopScreenMusic(State);
   State.watch = W ? { id: W.id } : null; State._watchBack = W; State.watchPan = null;
-  State.screen = (W || (opts && opts.skipMenu)) ? 'play' : RT.initialScreen(State.ui);   // có Menu thì hiện Menu trước
+  RT.scrDone(State);   // khối trên Menu/Game Over: bắt đầu phiên chơi từ đúng trạng thái thiết kế
+  const pm = (!W && !(opts && opts.noPrev) && Prev.mode !== 'default') ? (opts && opts.silent ? 'at' : Prev.mode) : null;   // preview theo giây: bỏ qua Menu, tính từ lúc vào game
+  if (pm) State.time = 0;
+  State.screen = (W || pm || (opts && opts.skipMenu)) ? 'play' : RT.initialScreen(State.ui);   // có Menu thì hiện Menu trước
   State._scrT = 0; State._overT = 0; State._scrDown = null;
-  if (State.screen === 'play') State.bgmCtl.trigger('start');
+  if (State.screen === 'play' && !pm) State.bgmCtl.trigger('start');
   if (W && W.kind === 'block') { State._camFollow = false; State.camera = { x: W.x, y: W.y }; }
   State.playing = true;
   document.getElementById('btnPlay').disabled = true;
@@ -4894,9 +5067,12 @@ function play(opts) {
   document.getElementById('btnPan').classList.remove('on');
   State.panMode = false;
   document.getElementById('stageWrap').classList.remove('panmode');
+  if (pm) startSim(pm, Prev.sec);
 }
 function stop() {
+  abortSim();
   State.playing = false;
+  RT.scrDone(State);
   if (State.bgmCtl) { State.bgmCtl.stopAll(); State.bgmCtl = null; }
   RT.stopScreenMusic(State);
   State._propTweens = [];
@@ -4924,6 +5100,7 @@ function stop() {
   document.getElementById('inspector').classList.remove('hidden');
   State.watch = null; State.watchPan = null; State.screen = null; State._scrDown = null;
   const back = State._watchBack; State._watchBack = null;
+  if (!State._capturing) prevInvalidate();   // 'Xem thử theo giây': về Editor thì hiện lại khung hình ở giây N
   if (back && (back.kind === 'camera' || State.items.indexOf(back) >= 0)) openTechModal(back);   // xem game xong thì quay lại Animation
 }
 
@@ -4932,7 +5109,9 @@ function stop() {
    ============================================================ */
 function onPointerDown(e) {
   e.preventDefault();
+  if (!State.playing) { State.prevShow = false; clearTimeout(State._prevTimer); }   // chạm vào màn hình: về khung sửa
   if (State.playing) {
+    if (State.sim || State.frozen) return;
     const p = toStage(e.clientX, e.clientY);
     if (RT.screenOn(State)) { RT.screenPointer(State, 'down', p); try { canvas.setPointerCapture(e.pointerId); } catch(_){} return; }
     const key = RT.hitUIButton(p, State.ui);
@@ -5011,7 +5190,7 @@ function drawScreenEditor() {   // xem trước màn hình chờ / Game Over tro
   ctx.save();
   if (k === 'menu') { ctx.fillStyle = '#0e1116'; ctx.fillRect(0, 0, VW, VH); }
   if (State.uiScrKey !== k) { State.uiScrKey = k; State.uiScrT0 = performance.now(); }
-  RT.drawScreen(ctx, scr, (performance.now() - (State.uiScrT0 || 0)) / 1000, null, k === 'over');
+  RT.drawScreen(ctx, scr, Prev.mode === 'at' ? Prev.sec : (performance.now() - (State.uiScrT0 || 0)) / 1000, null, k === 'over');   // 'Xem tại giây N': màn hình hiện đúng ở giây N
   for (const o of scr.objects) {
     const sel = State.uiSelected && State.uiSelected.kind === 'scr' && State.uiSelected.key === o.id;
     ctx.strokeStyle = sel ? '#ffb86b' : 'rgba(124,92,255,.7)'; ctx.lineWidth = sel ? 2.5 : 1.2; ctx.setLineDash(sel ? [] : [4, 3]);
@@ -5043,6 +5222,7 @@ function hitUIAt(p) {
 }
 function onPointerMove(e) {
   if (State.playing) {
+    if (State.sim || State.frozen) return;
     const p = toStage(e.clientX, e.clientY);
     if (State.joystick.active && e.pointerId === State.joystick.pointerId) {
       const L = State.ui.layout.joyBase;
@@ -5099,10 +5279,12 @@ function onPointerMove(e) {
   item.y = w.y - State.drag.dy;
 }
 function onPointerUp(e) {
+  if (!State.playing) prevInvalidate();
   if (State.playing) {
+    if (State.sim || State.frozen) return;
     if (RT.screenOn(State)) {
       const act = RT.screenPointer(State, 'up', toStage(e.clientX, e.clientY));
-      if (act === 'restart') { stop(); play({ skipMenu: true }); } else if (act === 'menu') { stop(); play(); }
+      if (act === 'restart') { stop(); play({ skipMenu: true }); } else if (act === 'menu') { stop(); play({ noPrev: true }); }
       return;
     }
     if (State.joystick.active && e.pointerId === State.joystick.pointerId) {
@@ -5123,10 +5305,11 @@ function onPointerUp(e) {
   if (State.drag) { State.drag = null; renderInspector(); scheduleSave(); }
 }
 function onKeyDown(e) {
+  if (e.target && e.target.closest && e.target.closest('#prevBar')) return;   // đang gõ số giây
   State.keys[e.key] = true;
   if (State.playing && [' ','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].indexOf(e.key) >= 0) e.preventDefault();
 }
-function onKeyUp(e) { State.keys[e.key] = false; }
+function onKeyUp(e) { if (e.target && e.target.closest && e.target.closest('#prevBar')) return; State.keys[e.key] = false; }
 function updateCamInfo() {
   document.getElementById('camInfo').textContent =
     'Camera: ' + Math.round(State.editCam.x) + ', ' + Math.round(State.editCam.y);
@@ -5136,6 +5319,146 @@ function updateCamInfo() {
    MAIN LOOP
    ============================================================ */
 let lastT = 0;
+function stepWorld(dt) {   // 1 bước vật lý 60Hz (dùng chung cho vòng chạy thật và tua nhanh)
+  RT.snapshotPrev(State);
+  State.time += dt;
+  RT.updateTechAnims(State, dt);
+  for (const it of State.items) {
+    if (it.kind === 'sprite') { if (!State.watch) RT.updateItem(State, it, dt, State.keys); }
+    else if (it.kind === 'block') RT.updateBlock(it, dt);
+  }
+  RT.updateProjectiles(State, dt);
+  RT.updateParticles(State, dt);
+  RT.updateFloatingTexts(State, dt);
+  RT.updateShake(State, dt);
+  RT.updateCamera(State, dt);
+  RT.updateCamAnim(State, dt);
+}
+/* ============================================================
+   PREVIEW THEO GIÂY (chỉ trong Editor, không ảnh hưởng game xuất ra)
+   mode: 'default' | 'at' (xem đúng khung hình ở giây N) | 'from' (tua tới giây N rồi chạy tiếp)
+   ============================================================ */
+const Prev = { mode: 'default', sec: 5 };
+try { const o = JSON.parse(localStorage.getItem('mnhr_prev') || 'null'); if (o) { if (['default', 'at', 'from'].indexOf(o.mode) >= 0) Prev.mode = o.mode; if (isFinite(+o.sec)) Prev.sec = Math.max(0, Math.min(600, +o.sec)); } } catch (e) {}
+function prevSave() { try { localStorage.setItem('mnhr_prev', JSON.stringify(Prev)); } catch (e) {} }
+function prevRng(seed) { let a = seed >>> 0; return function () { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function startSim(mode, sec) {
+  const steps = Math.max(0, Math.round(Math.max(0, Math.min(600, +sec || 0)) * 60));
+  State.sim = { mode, steps, done: 0, rand: Math.random, sec: steps / 60 };
+  State.frozen = false;
+  State._mute = true;
+  State._acc = 0; State.keys = {};
+  Math.random = prevRng(20240601);   // cùng một khung hình mỗi lần chạy (ngẫu nhiên được "gieo" cố định trong lúc tua)
+  prevStatus();
+}
+function abortSim() {
+  if (State.sim) { Math.random = State.sim.rand; State.sim = null; }
+  State.frozen = false; State._mute = false;
+  prevStatus();
+}
+function endSim() {
+  const S = State.sim; if (!S) return;
+  Math.random = S.rand; State.sim = null;
+  State._acc = 0; State._alpha = 1; lastT = 0;
+  if (S.mode === 'at') { State.frozen = true; State._mute = true; }
+  else { State._mute = false; if (State.screen === 'play' && State.bgmCtl) State.bgmCtl.trigger('start'); }
+  prevStatus();
+}
+function simTick() {
+  const S = State.sim, t0 = performance.now();
+  try {
+    while (S.done < S.steps && performance.now() - t0 < 12) {
+      for (let i = 0; i < 120 && S.done < S.steps; i++) {
+        RT.updateScreens(State, 1 / 60);
+        if (RT.worldRuns(State)) stepWorld(1 / 60);
+        S.done++;
+      }
+    }
+  } catch (e) { abortSim(); throw e; }
+  State._alpha = 1; RT.render(ctx, State, { editor: false });
+  if (S.done >= S.steps) { endSim(); return; }
+  const f = S.done / S.steps;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(0, VH - 34, VW, 34);
+  ctx.fillStyle = '#c9a55e'; ctx.fillRect(0, VH - 6, VW * f, 6);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('Đang tua tới giây ' + S.sec + '…  ' + Math.floor(f * 100) + '%', VW / 2, VH - 18);
+  ctx.restore();
+}
+function prevInvalidate() {   // có chỉnh sửa / chạm vào màn hình: về khung sửa, rồi chụp lại khung hình giây N sau khi ngừng thao tác
+  State.prevShow = false; clearTimeout(State._prevTimer);
+  if (Prev.mode === 'default' || State.playing) return;
+  State._prevTimer = setTimeout(prevCapture, 450);
+}
+function prevCapture() {   // chạy thử ngầm tới giây N (không nhạc), chụp khung hình, trả Editor về đúng trạng thái thiết kế
+  clearTimeout(State._prevTimer);
+  if (Prev.mode === 'default' || State.playing || State._capturing || State.drag || State.uiDrag || State.panStart) return;
+  State._capturing = true;
+  const panOn = State.panMode, wrap = document.getElementById('stageWrap'), inspHidden = document.getElementById('inspector').classList.contains('hidden');
+  try {
+    play({ silent: true });
+    const S = State.sim;
+    if (S) {
+      while (S.done < S.steps) { RT.updateScreens(State, 1 / 60); if (RT.worldRuns(State)) stepWorld(1 / 60); S.done++; }
+      State._alpha = 1; RT.render(ctx, State, { editor: false });
+      const im = State.prevImg && State.prevImg.width === canvas.width && State.prevImg.height === canvas.height ? State.prevImg : document.createElement('canvas');
+      im.width = canvas.width; im.height = canvas.height; im.getContext('2d').drawImage(canvas, 0, 0);
+      State.prevImg = im; State.prevImgSec = S.sec;
+      endSim();
+    }
+    stop();
+    State.prevShow = !!State.prevImg;
+  } catch (e) { try { stop(); } catch (_) {} State.prevShow = false; console.error(e); }
+  State.panMode = panOn; wrap.classList.toggle('panmode', panOn); document.getElementById('btnPan').classList.toggle('on', panOn);
+  if (!inspHidden) document.getElementById('inspector').classList.remove('hidden');
+  State._capturing = false;
+}
+function prevApply() {   // đổi chế độ/số giây
+  if (State.watch || State._watchBack) return;
+  if (State.playing) {   // đang chạy: chạy lại theo cài đặt mới
+    stop(); play();
+    return;
+  }
+  if (Prev.mode === 'default') { State.prevShow = false; clearTimeout(State._prevTimer); } else prevCapture();   // chưa chạy: hiện luôn khung hình giây N trên preview
+}
+function prevStatus() {
+  const st = document.getElementById('prevStat'); if (!st) return;
+  st.textContent = State.sim ? '⏩ đang tua…' : State.frozen ? '⏸ đang giữ khung' : '';
+}
+function buildPrevBar() {
+  const wrap = document.getElementById('stageWrap'); if (!wrap || document.getElementById('btnPrev')) return;
+  const css = document.createElement('style');
+  css.textContent = '#btnPrev{position:absolute;left:6px;top:6px;z-index:7;width:34px;height:34px;display:flex;align-items:center;justify-content:center;background:rgba(20,18,13,.78);border:1px solid #38352c;color:#ada798;font-size:16px;cursor:pointer;padding:0;}'
+    + '#btnPrev:hover{background:#2e2c21;}#btnPrev.on{background:#c9a55e;border-color:#c9a55e;color:#1a1408;}#stageWrap:fullscreen #btnPrev{display:none;}#camInfo{left:48px !important;}'
+    + '#prevBar{position:absolute;left:6px;top:44px;z-index:8;display:none;flex-direction:column;gap:6px;padding:10px;background:#1d1b15;border:1px solid #4a463a;box-shadow:0 8px 30px rgba(0,0,0,.6);font-size:12px;color:#ada798;width:230px;max-width:calc(100% - 12px);}'
+    + '#prevBar.show{display:flex;}#prevBar .pr{display:flex;align-items:center;gap:6px;}'
+    + '#prevBar select,#prevBar input{background:#16140f;color:#e6e9ef;border:1px solid #4a463a;font-size:12px;padding:4px 6px;font-family:inherit;}'
+    + '#prevBar select{flex:1;}#prevBar input{width:70px;}#prevBar #prevStat{color:#c9a55e;min-height:14px;}#prevBar b{color:#e6e9ef;}#stageWrap:fullscreen #prevBar{display:none;}';
+  document.head.appendChild(css);
+  const btn = document.createElement('button'); btn.id = 'btnPrev'; btn.textContent = '⏱'; btn.title = 'Xem thử theo giây';
+  const bar = document.createElement('div'); bar.id = 'prevBar';
+  const ttl = document.createElement('div'); ttl.innerHTML = '<b>Xem thử theo giây</b>';
+  const sel = document.createElement('select'); sel.id = 'prevMode';
+  [['default', 'Mặc định'], ['at', 'Xem tại giây'], ['from', 'Chạy từ giây']].forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); });
+  const r2 = document.createElement('div'); r2.className = 'pr'; r2.id = 'prevRow';
+  const num = document.createElement('input'); num.type = 'number'; num.id = 'prevSec'; num.min = '0'; num.max = '600'; num.step = '0.1';
+  const un = document.createElement('span'); un.textContent = 'giây (0–600)';
+  r2.append(num, un);
+  const st = document.createElement('div'); st.id = 'prevStat';
+  const hint = document.createElement('div'); hint.className = 'ev-hint';
+  hint.innerHTML = 'Chọn chế độ + nhập giây là preview <b>hiện ngay khung hình ở giây đó</b> (không cần bấm Chạy; chạm vào màn hình để sửa tiếp). <b>Xem tại giây:</b> bấm Chạy thì giữ nguyên khung đó. <b>Chạy từ giây:</b> bấm Chạy thì tua tới giây đó rồi chạy tiếp. Giây 0 = lúc vào game (bỏ qua Menu). Chỉ dùng trong Editor, không vào game xuất ra.';
+  bar.append(ttl, sel, r2, st, hint);
+  wrap.append(btn, bar);
+  const sync = () => { sel.value = Prev.mode; num.value = Prev.sec; r2.style.display = Prev.mode !== 'default' ? '' : 'none'; btn.classList.toggle('on', Prev.mode !== 'default'); };
+  btn.onclick = (e) => { e.stopPropagation(); bar.classList.toggle('show'); prevStatus(); };
+  document.addEventListener('pointerdown', (e) => { if (bar.classList.contains('show') && !bar.contains(e.target) && e.target !== btn) bar.classList.remove('show'); });
+  ['pointerdown', 'pointerup', 'pointermove', 'click'].forEach(ev => { bar.addEventListener(ev, e => e.stopPropagation()); btn.addEventListener(ev, e => e.stopPropagation()); });
+  sel.onchange = () => { Prev.mode = sel.value; prevSave(); sync(); prevApply(); };
+  num.onchange = () => { let v = parseFloat(num.value); if (!isFinite(v)) v = Prev.sec; Prev.sec = Math.max(0, Math.min(600, v)); num.value = Prev.sec; prevSave(); prevApply(); };
+  num.onkeydown = (e) => { if (e.key === 'Enter') num.blur(); e.stopPropagation(); };
+  sync();
+  if (Prev.mode !== 'default') setTimeout(prevCapture, 400);   // mở lại editor: hiện luôn khung hình đã chọn
+}
 function loop(t) {
   try { loopBody(t); }
   catch (e) { if (!loop._err) { loop._err = 1; console.error(e); toast('Lỗi runtime: ' + ((e && e.message) || e), 'err', 4000); } }
@@ -5146,25 +5469,13 @@ function loopBody(t) {
   let raw = (t - lastT) / 1000;
   lastT = t;
   if (raw < 0) raw = 0;
+  if (State.playing && State.sim) { simTick(); return; }   // preview theo giây: đang tua nhanh tới giây N
+  if (State.playing && State.frozen) { State._alpha = 1; RT.render(ctx, State, { editor: false }); return; }   // "Xem tại giây N": giữ nguyên khung hình
   if (State.playing) RT.updateBGM(State, raw);   // nhạc theo đồng hồ thật
 
   if (State.playing) {
     RT.updateScreens(State, raw);
-    if (RT.worldRuns(State)) RT.runFixed(State, raw, (dt) => {
-      RT.snapshotPrev(State);
-      State.time += dt;
-      RT.updateTechAnims(State, dt);
-      for (const it of State.items) {
-        if (it.kind === 'sprite') { if (!State.watch) RT.updateItem(State, it, dt, State.keys); }
-        else if (it.kind === 'block') RT.updateBlock(it, dt);
-      }
-      RT.updateProjectiles(State, dt);
-      RT.updateParticles(State, dt);
-      RT.updateFloatingTexts(State, dt);
-      RT.updateShake(State, dt);
-      RT.updateCamera(State, dt);
-      RT.updateCamAnim(State, dt);
-    });
+    if (RT.worldRuns(State)) RT.runFixed(State, raw, stepWorld);
     RT.renderInterp(ctx, State, { editor: false }, State._alpha);
     if (State.opts && State.opts.showFps) RT.drawFps(ctx, State, raw);
   } else {
@@ -5176,8 +5487,13 @@ function loopBody(t) {
         RT.updateBlock(it, dt);
       }
     }
-    RT.render(ctx, State, { editor: true });
-    if (State.tab === 'ui') drawUIEditorOverlay();
+    if (State.prevShow && State.prevImg && Prev.mode !== 'default' && State.tab !== 'ui') {   // khung hình tại giây N (không cần bấm Chạy)
+      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(State.prevImg, 0, 0); ctx.restore();
+      ctx.save(); ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(0, 0, 150, 20); ctx.fillStyle = '#c9a55e'; ctx.font = 'bold 11px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText('⏱ Khung hình giây ' + State.prevImgSec + ' – chạm để sửa', 6, 10); ctx.restore();
+    } else {
+      RT.render(ctx, State, { editor: true });
+      if (State.tab === 'ui') drawUIEditorOverlay();
+    }
   }
 }
 
@@ -5316,7 +5632,7 @@ function serializeCore() {
           botPatrol: it.botPatrol != null ? it.botPatrol : 80,
           noPush: !!it.noPush,
           ai: Object.assign({}, it.ai || {}),
-          speed: it.speed, jumpPower: it.jumpPower, gravity: it.gravity,
+          speed: it.speed, jumpPower: it.jumpPower, gravity: it.gravity, jumpCut: !!it.jumpCut,
           hp: it.hp, maxHp: it.maxHp, iframe: it.iframe
         };
       }
@@ -5369,6 +5685,7 @@ function setAspect(w, h) {   // từ Cài đặt dự án
   applyView(asp);
   if (ow !== VW || oh !== VH) remapUI(State.ui, ow, oh, VW, VH);
   State.editCam = { x: VW / 2, y: VH / 2 }; if (!State.playing) State.camera = { x: VW / 2, y: VH / 2 };
+  prevInvalidate();
   scheduleSave(); return true;
 }
 function deserialize(data) {
@@ -5454,7 +5771,7 @@ function deserialize(data) {
         botPatrol: d.botPatrol != null ? d.botPatrol : 80,
         noPush: !!d.noPush,
         ai: sanitizeAI(d.ai),
-        speed: d.speed, jumpPower: d.jumpPower, gravity: d.gravity,
+        speed: d.speed, jumpPower: d.jumpPower, gravity: d.gravity, jumpCut: !!d.jumpCut,
         hp: d.hp, maxHp: d.maxHp || d.hp, iframe: d.iframe
       });
       State.items.push(sp);
@@ -5504,6 +5821,7 @@ function deserialize(data) {
     State.items.splice(0, State.items.length, ...bl, ...sp);
   }
   refreshAll();
+  prevInvalidate();
 }
 
 /* ============================================================
@@ -5577,6 +5895,7 @@ function histGo(step) {
 }
 function scheduleSave() {   // đánh dấu "chưa lưu" + ghi lịch sử Undo
   State.dirty = true; updateSaveBtn();
+  if (!State.playing && !State._capturing) prevInvalidate();
   if (Hist.busy || State.playing) return;
   clearTimeout(Hist.timer);
   Hist.timer = setTimeout(histPush, 350);
@@ -5908,6 +6227,8 @@ const TA_CAM_PROPS = [['x', 'Vị trí X', 1], ['y', 'Vị trí Y', 1], ['zoom',
 const TA_CAM_ACTIONS = [['shake', 'Rung màn hình'], ['camFollow', 'Bật/tắt camera bám NV'], ['camTarget', 'Đổi NV mà camera bám'], ['camSmooth', 'Đổi độ mượt bám camera'], ['camBounds', 'Giới hạn vùng camera'],
   ['signal', 'Gửi tín hiệu (cho nhân vật / khối)'], ['var', 'Đổi biến game'], ['sound', 'Phát âm thanh (bíp)'], ['startBlock', 'Chạy animation của khối'], ['setProps', 'Đổi thuộc tính của NV/Khối'], ['stopAnim', 'Dừng chuỗi này']];
 const taIsCam = () => !!(taUI.item && taUI.item.kind === 'camera');
+const taInScr = (it) => !!(it && ['menu', 'over'].some(k => State.ui.screens[k] && State.ui.screens[k].objects.indexOf(it) >= 0));
+const taPool = (it) => { for (const k of ['menu', 'over']) { const S = State.ui.screens[k]; if (S && S.objects.indexOf(it) >= 0) return S.objects.filter(o => o.type === 'block'); } return State.items; };   // khối trên màn hình chỉ thấy khối cùng màn hình
 const taActs = () => taIsCam() ? TA_CAM_ACTIONS : TA_ACTIONS;
 const taAllActs = () => TA_ACTIONS.concat(TA_CAM_ACTIONS);
 const TA_PROPS = [['x', 'Vị trí X', 1], ['y', 'Vị trí Y', 1], ['rot', 'Xoay (độ)', 1], ['sc', 'Phóng to (đều)', 0.05], ['sx', 'Rộng (nhân)', 0.05], ['sy', 'Cao (nhân)', 0.05], ['alpha', 'Độ mờ (0-1)', 0.05]];
@@ -6390,7 +6711,7 @@ function taRuleParams(r, ta, it, box) {
     }
     case 'signal':
       box.appendChild(row('Tên tín hiệu', textInput(p.name || '', v => p.name = v.replace(/[^A-Za-z0-9_]/g, ''))));
-      box.appendChild(row('Gửi cho', selectInput(p.to || 'all', [['all', 'Tất cả']].concat(targetOptions(false)), v => p.to = v)));
+      box.appendChild(row('Gửi cho', selectInput(p.to || 'all', [['all', 'Tất cả']].concat(taInScr(it) ? taPool(it).filter(x => x !== it).map(x => [x.id, 'Khối: ' + x.name]) : targetOptions(false)), v => p.to = v)));
       break;
     case 'solid': case 'hazard': case 'visible':
       if (!p.value) p.value = 'off';
@@ -6446,12 +6767,12 @@ function taRuleParams(r, ta, it, box) {
       break;
     }
     case 'setProps': {
-      const others = State.items.filter(x => x !== it).map(x => [x.id, (x.kind === 'sprite' ? 'NV: ' : 'Khối: ') + x.name]);
+      const others = taPool(it).filter(x => x !== it).map(x => [x.id, (x.kind === 'sprite' ? 'NV: ' : 'Khối: ') + x.name]);
       if (!others.length) { box.appendChild(el('div', 'ev-hint', 'Chưa có NV/Khối nào khác.')); break; }
       if (!others.some(o => o[0] === p.target)) { p.target = others[0][0]; p.props = {}; }
       if (!p.props) p.props = {};
       if (p.dur == null) p.dur = 0;
-      const t = State.items.find(x => x.id === p.target);
+      const t = taPool(it).find(x => x.id === p.target);
       box.appendChild(row('Đối tượng', selectInput(p.target, others, v => { p.target = v; p.props = {}; taRender(); })));
       box.appendChild(row('Mượt trong (s)', numInput(p.dur, v => { p.dur = Math.max(0, v); taRefreshAll(); }, 0.1, 0)));
       box.appendChild(el('div', 'ev-hint', 'Tích ô trước thuộc tính muốn đổi, không tích thì giữ nguyên. Mượt 0 giây = đổi ngay; thuộc tính kiểu số sẽ đổi dần nếu > 0. Bấm Dừng game thì mọi thay đổi được hoàn lại.'));
@@ -6468,7 +6789,7 @@ function taRuleParams(r, ta, it, box) {
       break;
     }
     case 'startBlock': {
-      const bl = State.items.filter(x => x.kind === 'block' && x !== it).map(x => [x.id, x.name]);
+      const bl = taPool(it).filter(x => x.kind === 'block' && x !== it).map(x => [x.id, x.name]);
       if (!bl.length) box.appendChild(el('div', 'ev-hint', 'Chưa có khối nào khác.'));
       else { if (!bl.some(b => b[0] === p.target)) p.target = bl[0][0]; box.appendChild(row('Khối', selectInput(p.target, bl, v => p.target = v))); }
       break;
@@ -6497,8 +6818,8 @@ function taRefWarnings(it, ta) {
   ta.rules.forEach(r => {
     const p = r.params || {};
     if (r.action === 'customAnim' && p.mode !== 'stop' && !(it.animations && it.animations['custom:' + p.name])) w.push('khối này chưa có animation tuỳ chỉnh "' + p.name + '"');
-    if (r.action === 'setProps' && !State.items.some(x => x.id === p.target && x !== it)) w.push('hành động "đổi thuộc tính" chưa chọn NV/Khối hợp lệ');
-    if (r.action === 'startBlock' && !State.items.some(x => x.id === p.target && x.kind === 'block')) w.push('hành động "chạy khối khác" trỏ tới khối không tồn tại');
+    if (r.action === 'setProps' && !taPool(it).some(x => x.id === p.target && x !== it)) w.push('hành động "đổi thuộc tính" chưa chọn NV/Khối hợp lệ');
+    if (r.action === 'startBlock' && !taPool(it).some(x => x.id === p.target && x.kind === 'block')) w.push('hành động "chạy khối khác" trỏ tới khối không tồn tại');
     if (r.action === 'var' && !(State.varDefs || []).some(d => d.name === p.name)) w.push('biến "' + p.name + '" chưa tồn tại');
   });
   return Array.from(new Set(w));
@@ -6534,7 +6855,7 @@ function taRender() {
   const add = (n) => body.appendChild(n);
   add(sectionHeader('Kích hoạt chuỗi'));
   add(row('Bật animation', checkbox(ta.enabled, v => ta.enabled = v)));
-  add(row('Kiểu kích hoạt', selectInput(ta.trigger.type, [['start', 'Khi bắt đầu game (có thể trễ N giây)']].concat(taIsCam() ? [] : [['touch', 'Khi người chơi chạm khối']]).concat([['signal', 'Khi nhận tín hiệu'], ['button', 'Khi nhấn nút UI'], ['var', 'Khi biến thoả điều kiện']]), v => { ta.trigger.type = v; taRender(); })));
+  add(row('Kiểu kích hoạt', selectInput(ta.trigger.type, [['start', taInScr(taUI.item) ? 'Khi màn hình này hiện ra (có thể trễ N giây)' : 'Khi bắt đầu game (có thể trễ N giây)']].concat(taIsCam() ? [] : [['touch', taInScr(taUI.item) ? 'Khi bấm vào khối' : 'Khi người chơi chạm khối']]).concat([['signal', 'Khi nhận tín hiệu'], ['button', 'Khi nhấn nút UI'], ['var', 'Khi biến thoả điều kiện']]), v => { ta.trigger.type = v; taRender(); })));
   if (ta.trigger.type === 'start') {
     add(row('Sau số giây kể từ khi bấm chạy game', numInput(ta.trigger.delay || 0, v => ta.trigger.delay = Math.max(0, v), 0.5, 0)));
     add(el('div', 'ev-hint', '0 = chạy ngay khi bắt đầu. Ví dụ 5 = chờ 5 giây sau khi bấm chạy rồi mới bắt đầu chuỗi.'));
@@ -6738,6 +7059,7 @@ function openProjectsModal() {
   rb.appendChild(el('div', 'ev-hint', 'Bật: nhảy, đạn, animation chạy đúng tốc độ như nhau trên máy yếu lẫn máy mạnh. Tắt = cách cũ (phụ thuộc FPS của máy).'));
   rb.appendChild(row('Giảm hiệu ứng (máy yếu)', checkbox(!!State.opts.lowFx, v => { State.opts.lowFx = v; scheduleSave(); })));
   rb.appendChild(row('Hiện bộ đếm FPS', checkbox(!!State.opts.showFps, v => { State.opts.showFps = v; scheduleSave(); })));
+  rb.appendChild(row('Hiện chỉ dẫn (khung Embed cyan) – tắt thì ẩn luôn chữ', checkbox(Settings.get().hintEmbed !== false, v => { Settings.set('hintEmbed', v); applyHintEmbed(); })));   // chỉ là giao diện editor, nhớ theo trình duyệt
   const mb = el('button', 'btn accent full', 'Nhạc nền (' + State.music.tracks.length + ')');
   mb.style.marginTop = '6px';
   mb.onclick = () => { modal.classList.remove('show'); openBgmModal(); };
@@ -6918,7 +7240,7 @@ const Exporter = (function () {
     L.push('      botPatrol:d.botPatrol!=null?d.botPatrol:80,');
     L.push('      noPush:!!d.noPush,');
     L.push('      ai:d.ai||{},');
-    L.push('      speed:d.speed, jumpPower:d.jumpPower, gravity:d.gravity,');
+    L.push('      speed:d.speed, jumpPower:d.jumpPower, gravity:d.gravity, jumpCut:!!d.jumpCut,');
     L.push('      hp:d.hp, maxHp:d.maxHp||d.hp, iframe:d.iframe,');
     L.push('      _vx:0,_vy:0,_onGround:false,_facing:1,_state:"idle",_invuln:0,_dead:false,');
     L.push('      _shootCd:0,_shootAnimTime:0,_pendingShots:[],_animFrame:0,_animTime:0,_prevState:"idle",');
@@ -7256,7 +7578,8 @@ async function init() {
   }
   document.getElementById('btnAddText').onclick    = addText;
   document.getElementById('btnQuickBlock').onclick = addBlock;
-  document.getElementById('btnPlay').onclick       = play;
+  document.getElementById('btnPlay').onclick       = () => play();
+  buildPrevBar();
   document.getElementById('btnStop').onclick       = stop;
 
   document.getElementById('btnUI').onclick = () => {
@@ -7303,6 +7626,7 @@ async function init() {
     setTimeout(resizeCanvas, 220);
   };
 
+  injectHintCss();
   bindSettings();
   bindLayerDrag();
   document.getElementById('btnProjects').onclick = openProjectsModal;
