@@ -1,5 +1,5 @@
 /* ============================================================
-   MNHR-engine — engine.js Alpha 9.5.0
+   MNHR-engine — engine.js Beta 1.0.0
    Auto-detect đa frame + Hệ thống Biến (Events)
    ============================================================ */
 window.MNHR = (function () {
@@ -134,7 +134,7 @@ function MiniRuntime() {
   /* ---------- HITBOXES ---------- */
   function frameOf(it) {
     const A = it.animations; if (!A) return null;
-    const an = it.kind === 'sprite' ? (A[it._state] || A.idle) : A.default;
+    const an = it.kind === 'sprite' ? (A[it._state] || A.idle) : ((it._customAnim && A[it._customAnim.key] && A[it._customAnim.key].frames && A[it._customAnim.key].frames.length) ? A[it._customAnim.key] : A.default);
     if (!an || !an.frames || !an.frames.length) return null;
     return an.frames[(it._animFrame || 0) % an.frames.length] || null;
   }
@@ -371,10 +371,15 @@ function MiniRuntime() {
     for (const o of state.items) if (o.kind === 'block' && !o._dead) m = Math.max(m, o.y + o.h / 2);
     return m + 500;
   }
+  function uiKeyOf(state, ref) {   // phím hiện tại của 1 nút trong UI Editor (nút chính: left/right/jump/down/fire, hoặc id nút tuỳ chỉnh)
+    const ui = state.ui; if (!ui) return null;
+    const l = ui.layout && ui.layout[ref]; if (l && l.key) return l.key;
+    const b = (ui.buttons || []).find(x => x.id === ref); return b ? b.key : null;
+  }
   function respawnItem(it) {
     it.x = isFinite(it._spawnX) ? it._spawnX : VW / 2;
     it.y = isFinite(it._spawnY) ? it._spawnY : 0;
-    it._vx = 0; it._vy = 0;
+    it._vx = 0; it._vy = 0; it._kx = 0; it._ky = 0; it._freeze = 0;
   }
 
   /* ---------- BIẾN / ĐIỀU KIỆN ---------- */
@@ -500,7 +505,7 @@ function MiniRuntime() {
         }
       } else if (ev.trigger === 'onKeyPress' || ev.trigger === 'onUIButton') {
         const ub = ev.trigger === 'onUIButton' ? (((state.ui && state.ui.buttons) || []).find(b => b.id === tp.button) || null) : null;
-        const k = ev.trigger === 'onUIButton' ? (ub && ub.key) : tp.key, mode = tp.mode || 'press';
+        const k = ev.trigger === 'onUIButton' ? (ub && ub.key) : (tp.ref ? (uiKeyOf(state, tp.ref) || tp.key) : tp.key), mode = tp.mode || 'press';
         const was = !!it._keyState[ev.id];
         const now = !!(k && state.keys[k]);
         if (mode === 'release') { if (!now && was) scheduleEventAction(state, it, ev); }
@@ -633,6 +638,15 @@ function MiniRuntime() {
     }
     return 0;
   }
+  /* Lặp TỪNG BƯỚC (ta.repMode === 'step'): mỗi bước có rep = once | loop | pingpong và rn = số lần */
+  function stepEff(ta, st) {   // thời gian thật của bước (đã nhân số lần lặp)
+    const d = Math.max(0, st.dur || 0);
+    if (!ta || ta.repMode !== 'step') return d;
+    const n = Math.max(1, Math.round(st.rn || 1));
+    return st.rep === 'loop' ? d * n : st.rep === 'pingpong' ? d * 2 * n : d;
+  }
+  function loopOf(ta) { return ta.repMode === 'step' ? 'none' : (ta.repeat || 'none'); }   // kiểu lặp cả chuỗi (kiểu mới thì cả chuỗi chạy 1 lần)
+  function propEntry(ta, st, S, p) { return { st, S, dur: Math.max(0, st.dur || 0), eff: stepEff(ta, st), rep: ta.repMode === 'step' ? (st.rep || 'once') : 'once', p }; }
   /* Thời điểm chạy của từng hành động: bám vào bước hoặc vào hành động khác (r.after = {kind:'rule', ref}) */
   function techRuleTimes(ta, S, it) {
     const byId = {}, T = {}, vis = {};
@@ -649,7 +663,7 @@ function MiniRuntime() {
         if (tq != null) t = tq + (r.when === 'end' ? ruleDur(q, it) : 0);
       } else {
         const st = (ta.steps || []).find(x => x.id === r.step);
-        if (st && S[st.id] != null) t = S[st.id] + (r.when === 'end' ? Math.max(0, st.dur || 0) : 0);
+        if (st && S[st.id] != null) t = S[st.id] + (r.when === 'end' ? stepEff(ta, st) : 0);
       }
       vis[r.id] = false;
       T[r.id] = t == null ? null : t + Math.max(0, r.delay || 0);
@@ -671,7 +685,7 @@ function MiniRuntime() {
       let t = 0;
       if (a.ref && a.ref !== 'start' && a.ref !== st.id && byId[a.ref]) {
         const r = byId[a.ref];
-        t = start(r) + (a.mode === 'start' ? 0 : Math.max(0, r.dur || 0));
+        t = start(r) + (a.mode === 'start' ? 0 : stepEff(ta, r));
       }
       t += Math.max(0, a.delay || 0);
       vis[st.id] = false; S[st.id] = t;
@@ -679,7 +693,7 @@ function MiniRuntime() {
     };
     steps.forEach(start);
     let total = 0;
-    steps.forEach(st => { total = Math.max(total, S[st.id] + Math.max(0, st.dur || 0)); });
+    steps.forEach(st => { total = Math.max(total, S[st.id] + stepEff(ta, st)); });
     const rt = techRuleTimes(ta, S, it);
     (ta.rules || []).forEach(r => { const t = rt.T[r.id]; if (t != null) total = Math.max(total, t + ruleDur(r, it)); });
     return { S, total, cyc: cyc || rt.cyc, R: rt.T };
@@ -690,8 +704,15 @@ function MiniRuntime() {
       const q = list[k];
       if (t < q.S) break;
       const from = q.p.from == null ? propAt(list, k, q.S, base) : +q.p.from;
-      const to = +q.p.to;
-      v = (q.dur <= 0 || t >= q.S + q.dur) ? to : from + (to - from) * easeFn(q.st, (t - q.S) / q.dur);
+      const to = +q.p.to, loc = t - q.S;
+      if (q.dur <= 0) v = to;
+      else if (loc >= q.eff) v = q.rep === 'pingpong' ? from : to;   // ping-pong xong thì về giá trị đầu
+      else {
+        let u = loc / q.dur;
+        if (q.rep === 'loop') u = (loc % q.dur) / q.dur;
+        else if (q.rep === 'pingpong') { const c = loc % (2 * q.dur); u = c < q.dur ? c / q.dur : 2 - c / q.dur; }
+        v = from + (to - from) * easeFn(q.st, u);
+      }
     }
     return v;
   }
@@ -700,7 +721,7 @@ function MiniRuntime() {
     const rel = ta.space !== 'abs', out = {};
     for (const key in TA_DEFAULT) {
       const list = (ta.steps || []).filter(st => st.props && st.props[key] && st.props[key].on)
-        .map(st => ({ st, S: sched.S[st.id], dur: Math.max(0, st.dur || 0), p: st.props[key] }))
+        .map(st => propEntry(ta, st, sched.S[st.id], st.props[key]))
         .sort((a, b) => a.S - b.S);
       let base = TA_DEFAULT[key];
       if (!rel && key === 'x') base = it.x;
@@ -854,7 +875,7 @@ function MiniRuntime() {
     const rel = ta.space !== 'abs', out = {};
     for (const key in CAM_DEFAULT) {
       const list = (ta.steps || []).filter(st => st.props && st.props[key] && st.props[key].on)
-        .map(st => ({ st, S: sched.S[st.id], dur: Math.max(0, st.dur || 0), p: st.props[key] })).sort((a, b) => a.S - b.S);
+        .map(st => propEntry(ta, st, sched.S[st.id], st.props[key])).sort((a, b) => a.S - b.S);
       let base = CAM_DEFAULT[key];
       if (!rel && key === 'x') base = nat.x;
       if (!rel && key === 'y') base = nat.y;
@@ -914,7 +935,7 @@ function MiniRuntime() {
     }
     if (fire) startCam(state);
     if (!R.running) return;
-    const sched = R.sched, T = Math.max(0.0001, sched.total), lp = ta.repeat || 'none', cnt = Math.max(0, Math.round(ta.count || 0));
+    const sched = R.sched, T = Math.max(0.0001, sched.total), lp = loopOf(ta), cnt = Math.max(0, Math.round(ta.count || 0));
     R.e += dt;
     let t, ft, cyc = 0, finished = false;
     if (lp === 'none') { t = Math.min(R.e, T); ft = t; finished = R.e >= T; }
@@ -975,7 +996,7 @@ function MiniRuntime() {
       }
       if (fire) startTech(state, b);
       if (!R.running) continue;
-      const sched = R.sched, T = Math.max(0.0001, sched.total), lp = ta.repeat || 'none', cnt = Math.max(0, Math.round(ta.count || 0));
+      const sched = R.sched, T = Math.max(0.0001, sched.total), lp = loopOf(ta), cnt = Math.max(0, Math.round(ta.count || 0));
       R.e += dt;
       let t, ft, cyc = 0, finished = false;
       if (lp === 'none') { t = Math.min(R.e, T); ft = t; finished = R.e >= T; }
@@ -1018,7 +1039,28 @@ function MiniRuntime() {
      ============================================================ */
   const FIXED_DT = 1 / 60, MAX_STEPS = 5;
   let LOWFX = false;
+  function ffRun(state) {   // chạy tiếp phần "tua tới giây N" (mỗi khung ~12ms, không đứng hình)
+    const f = state._ff; if (!f) return;
+    const t0 = performance.now(); let stop = !state._stepFn;
+    while (!stop && state.time < f.to - 1e-6 && performance.now() - t0 < 12) {
+      for (let i = 0; i < 60 && state.time < f.to - 1e-6; i++) {
+        if (!worldRuns(state) || state._req) { stop = true; break; }
+        state._stepFn(FIXED_DT);
+      }
+    }
+    if (stop || state.time >= f.to - 1e-6) { state._ff = null; state._mute = f.mute0; state._acc = 0; }
+  }
+  function drawFF(ctx, state, W, H) {
+    const f = state._ff; if (!f) return;
+    const p = Math.max(0, Math.min(1, (state.time - f.from) / Math.max(1e-6, f.to - f.from)));
+    ctx.save(); ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(0, H - 34, W, 34);
+    ctx.fillStyle = '#c9a55e'; ctx.fillRect(0, H - 6, W * p, 6);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('Đang tua tới giây ' + (Math.round((f.to - (+state._t0 || 0)) * 10) / 10) + '…  ' + Math.floor(p * 100) + '%', W / 2, H - 18);
+    ctx.restore();
+  }
   function runFixed(state, rawDt, stepFn) {
+    state._stepFn = stepFn;
     rawDt = Math.max(0, rawDt || 0);
     if (state.opts && state.opts.fixedStep === false) { stepFn(Math.min(0.05, rawDt)); state._alpha = 1; return 1; }   // chế độ tương thích (cách cũ)
     state._ft = state._ft ? state._ft * 0.9 + Math.min(0.25, rawDt) * 0.1 : Math.min(0.25, rawDt);   // thời gian khung trung bình
@@ -1358,6 +1400,68 @@ function MiniRuntime() {
       case 'respawn':
         respawnItem(it);
         break;
+      case 'forceJump':
+        for (const tg of targetList(state, it, params.target || 'self')) {
+          if (tg.kind !== 'sprite' || tg._dead) continue;
+          tg._vy = -BASE_JUMP * (tg.jumpPower || 1) * (params.power != null ? +params.power : 1);
+          tg._onGround = false; tg._jumping = false;
+        }
+        break;
+      case 'launch':   // hất / đẩy: vx, vy tính bằng px/giây (vy âm = lên); vx nhân theo hướng nhìn nếu bật "theo hướng nhìn"
+        for (const tg of targetList(state, it, params.target || 'self')) {
+          if (tg.kind !== 'sprite' || tg._dead) continue;
+          const f = params.byFacing ? (tg._facing || 1) : 1, vx = (+params.vx || 0) / 60 * f, vy = (+params.vy || 0) / 60;
+          tg._kx = vx;
+          if (vy) { tg._ky = vy; tg._vy = vy; tg._onGround = false; tg._jumping = false; }
+        }
+        break;
+      case 'flipFacing':
+        for (const tg of targetList(state, it, params.target || 'self')) {
+          if (tg.kind !== 'sprite') continue;
+          tg._facing = params.mode === 'left' ? -1 : params.mode === 'right' ? 1 : -(tg._facing || 1);
+        }
+        break;
+      case 'setVisible':
+        for (const tg of targetList(state, it, params.target || 'self')) {
+          if (tg.kind !== 'sprite') continue;
+          const m = params.mode || 'hide', d = +params.duration > 0 ? +params.duration : 0;
+          tg._hidden = m === 'toggle' ? !tg._hidden : m === 'hide';
+          tg._hideT = m === 'toggle' ? 0 : d; tg._hideRev = !tg._hidden;   // hết N giây thì trả về trạng thái ngược lại
+        }
+        break;
+      case 'freeze':   // đứng yên: không đi / nhảy / bắn / AI trong N giây (vẫn chịu trọng lực và bị hất)
+        for (const tg of targetList(state, it, params.target || 'self')) {
+          if (tg.kind !== 'sprite') continue;
+          tg._freeze = Math.max(tg._freeze || 0, +params.seconds > 0 ? +params.seconds : 0);
+        }
+        break;
+      case 'startBlockAnim': {
+        const bl = state.items.find(o => o.kind === 'block' && o.id === params.block);
+        if (bl) startTech(state, bl);
+        break;
+      }
+      case 'startCamAnim':
+        startCam(state);
+        break;
+      case 'setProps': {
+        const pp = Object.assign({}, params);
+        if (!pp.target || pp.target === 'self') pp.target = it.id;
+        runSetProps(state, null, pp);
+        break;
+      }
+      case 'skipTo': {   // tua nhanh game tới giây N (tính từ lúc bấm Chạy) hoặc thêm N giây rồi chạy tiếp
+        if (state.sim || state._ff) break;
+        const n = Math.max(0, Math.min(3600, +params.seconds || 0)), to = params.mode === 'add' ? state.time + n : (+state._t0 || 0) + n;
+        if (to > state.time + 1e-6) { state._ff = { from: state.time, to, mute0: !!state._mute }; state._mute = true; }
+        break;
+      }
+      case 'endGame': {
+        if (params.mode === 'restart') { state._req = 'restart'; break; }
+        const S = state.ui && state.ui.screens;
+        if (S && S.over && S.over.enabled && !state.watch) { state.screen = 'over'; state._scrT = 0; state._scrDown = null; }
+        else for (const o of state.items) if (o.kind === 'sprite' && o.control === 'player' && !o._dead) { o.hp = 0; o._dead = true; fireEvent(state, o, 'onDeath'); }
+        break;
+      }
       case 'setCameraTarget':
         for (let i = 0; i < state.items.length; i++) {
           const o = state.items[i];
@@ -1686,6 +1790,7 @@ function MiniRuntime() {
     if (it._gravityBuff) { it._gravityBuff.timeLeft -= dt; if (it._gravityBuff.timeLeft <= 0) it._gravityBuff = null; }
     if (it._scaleBuff)   { it._scaleBuff.timeLeft   -= dt; if (it._scaleBuff.timeLeft   <= 0) it._scaleBuff = null; }
     if (it._turnTime > 0) it._turnTime -= dt;
+    if (it._hideT > 0) { it._hideT -= dt; if (it._hideT <= 0) { it._hidden = !!it._hideRev; it._hideT = 0; } }
     if (it._customAnim && !it._customAnim.loop) { it._customAnim.t -= dt; if (it._customAnim.t <= 0) it._customAnim = null; }
 
     if (it._dead) { it._vx = 0; it._vy = 0; stepAnimation(it, dt); return; }
@@ -1695,6 +1800,7 @@ function MiniRuntime() {
     const gravMult  = it._gravityBuff ? it._gravityBuff.mult : (isFinite(it.gravity) ? it.gravity : 1);
     const flying = (it.control === 'player' || it.control === 'bot') && gravMult <= 0.0001;   // trọng lực = 0 → bay tự do 4 hướng
 
+    const frozen = it._freeze > 0; if (frozen) { it._freeze -= dt; keys = {}; }
     let moveX = 0, moveY = 0, jump = false, fire = false;
     if (it.control === 'player') {
       if (anyKey(keys, KEYS_L)) moveX -= 1;
@@ -1736,10 +1842,12 @@ function MiniRuntime() {
       it._vx = moveX * BASE_SPEED * it.speed * speedMult;
       it._flyY = moveY * BASE_SPEED * it.speed * speedMult;
     } else if (it.control === 'bot') {
-      updateBotAI(state, it, dt);
+      if (frozen) { it._vx = 0; it._flyY = 0; } else updateBotAI(state, it, dt);
     } else { it._vx = 0; it._flyY = 0; }
 
     if (it._customAnim && it._customAnim.lock) it._vx = 0;   // animation tuỳ chỉnh khoá di chuyển
+    if (it._kx) { it._vx += it._kx; it._kx *= Math.pow(0.9, dt * 60); if (Math.abs(it._kx) < 0.05) it._kx = 0; }   // lực hất ngang (giảm dần)
+    if (it._ky) { it._flyY = (it._flyY || 0) + it._ky; it._ky *= Math.pow(0.9, dt * 60); if (Math.abs(it._ky) < 0.05) it._ky = 0; }
     const wasOnGround = it._onGround;
     if (flying) it._vy = (it._customAnim && it._customAnim.lock) ? 0 : (it._flyY || 0);
     else if (gravMult > 0) it._vy += BASE_GRAVITY * gravMult * dt * 60;
@@ -2221,7 +2329,7 @@ function MiniRuntime() {
     if (ta && ta.enabled && ta.steps && ta.steps.length) {
       const sc = techSchedule(ta, o), T = Math.max(0.0001, sc.total), dl = (ta.trigger && ta.trigger.type === 'start') ? Math.max(0, +ta.trigger.delay || 0) : 0, e = t - dl;
       if (e >= 0) {
-        const lp = ta.repeat || 'none', cnt = Math.max(0, Math.round(ta.count || 0)); let tt;
+        const lp = loopOf(ta), cnt = Math.max(0, Math.round(ta.count || 0)); let tt;
         if (lp === 'none') tt = Math.min(e, T);
         else { const per = lp === 'pingpong' ? 2 * T : T, cyc = Math.floor(e / per); if (cnt > 0 && cyc >= cnt) tt = lp === 'pingpong' ? 0 : T; else { const u = e - cyc * per; tt = (lp === 'pingpong' && u > T) ? 2 * T - u : u; } }
         o._xf = evalTech(o, ta, tt, sc);
@@ -2465,14 +2573,14 @@ function MiniRuntime() {
   return {
     get VW() { return VW; }, get VH() { return VH; }, viewDims, setView,
     BASE_SPEED, BASE_JUMP, BASE_GRAVITY,
-    getProp, PROP_DEFS, evalCam, updateCamAnim,
+    getProp, PROP_DEFS, evalCam, updateCamAnim, stepEff, loopOf,
     defaultUI, normalizeUI, defaultScreens, screenFrames, unlockScreenMusic, stopScreenMusic, drawScreen, screenOn, worldRuns, initialScreen, updateScreens, screenPointer, scrDone, UI_MAIN, UI_MAIN_DEF, btnPath, hitBtn, btnImg, drawBtnImg,
     getBounds, getHitboxes, aabb, damage,
     resolveCollisions, updateItem, updateBlock,
     updateProjectiles, updateCamera,
     updateParticles, updateFloatingTexts, updateShake,
     render, drawUI, hitUIButton, spawnBullet, tryShoot,
-    fireEvent, executeAction, frameOf, initVars, bodyBoxes, respawnItem, AI_DEF, clampAI, createBGM, updateBGM, runFixed, snapshotPrev, renderInterp, drawFps, FIXED_DT, updateTechAnims, evalTech, techSchedule, hpBarGeom, textLayout, drawTextItem, wrapLines, startTech, blockBoxes, satMTV, makeRotBox, axisPush, easeFn
+    fireEvent, executeAction, frameOf, initVars, bodyBoxes, respawnItem, AI_DEF, clampAI, createBGM, updateBGM, runFixed, ffRun, drawFF, snapshotPrev, renderInterp, drawFps, FIXED_DT, updateTechAnims, evalTech, techSchedule, hpBarGeom, textLayout, drawTextItem, wrapLines, startTech, blockBoxes, satMTV, makeRotBox, axisPush, easeFn
   };
 }
 
@@ -2656,6 +2764,9 @@ const State = {
   opts: { turnAnim: true, fixedStep: true, lowFx: false, showFps: false }, music: { tracks: [] }, bgmCtl: null
 };
 
+function safeParse(text) {   // JSON.parse bỏ khoá "__proto__" (chặn dữ liệu độc trong file nhập)
+  return JSON.parse(text, (k, v) => k === '__proto__' ? undefined : v);
+}
 function toast(msg, kind, ms) {
   const t = document.getElementById('toast');
   t.textContent = msg;
@@ -2879,15 +2990,15 @@ const hitboxState = {
 };
 let hitboxCanvas, hitboxCtx2;
 
-function collectFrameObjs(item) {
-  const out = [];
-  const add = (a) => { if (a && a.frames) for (const f of a.frames) out.push(f); };
-  if (item.kind === 'sprite') { for (const k in item.animations) if (k !== 'bullet') add(item.animations[k]); }
-  else add(item.animations && item.animations.default);
+function collectFrameObjs(item, pred) {   // pred(key) lọc theo tên animation (mặc định: lấy hết, kể cả animation tuỳ chỉnh của khối)
+  const out = [], A = item.animations || {};
+  const add = (k) => { const a = A[k]; if (a && a.frames && (!pred || pred(k))) for (const f of a.frames) out.push(f); };
+  if (item.kind === 'sprite') { for (const k in A) if (k !== 'bullet') add(k); }
+  else { add('default'); for (const k in A) if (k.indexOf('custom:') === 0) add(k); }
   return out;
 }
-function collectAllFrames(item) {
-  const imgs = collectFrameObjs(item).map(f => f.img).filter(Boolean);
+function collectAllFrames(item, pred) {
+  const imgs = collectFrameObjs(item, pred).map(f => f.img).filter(Boolean);
   if (item.kind === 'block' && item.tex) for (const k in item.tex) if (item.tex[k] && item.tex[k].img) imgs.push(item.tex[k].img);
   return imgs;
 }
@@ -2954,7 +3065,7 @@ function hbFrameLabels(item) {
   const names = { idle: 'Đứng yên', run: 'Chạy', jump: 'Nhảy', hurt: 'Bị đánh', die: 'Chết', shoot: 'Bắn', turn: 'Lật' };
   const add = (key, a) => { if (a && a.frames) a.frames.forEach((f, i) => out.push({ f, label: (names[key] || (key.indexOf('custom:') === 0 ? key.slice(7) : key)) + ' #' + (i + 1) })); };
   if (item.kind === 'sprite') { for (const k in item.animations) if (k !== 'bullet') add(k, item.animations[k]); }
-  else add('default', item.animations && item.animations.default);
+  else { add('default', item.animations && item.animations.default); for (const k in (item.animations || {})) if (k.indexOf('custom:') === 0) add(k, item.animations[k]); }
   return out;
 }
 function hbBuildBar(item) {
@@ -2980,6 +3091,17 @@ function hbBuildBar(item) {
     const o = document.createElement('option'); o.value = kv[0]; o.textContent = kv[1]; ms.appendChild(o);
   });
   ms.value = 'perframe'; bar.appendChild(ms);
+  const cks = Object.keys(item.animations || {}).filter(k => k.indexOf('custom:') === 0 && item.animations[k] && item.animations[k].frames && item.animations[k].frames.length);
+  if (cks.length) {   // menu: Auto-Detect có tạo hitbox cho Animation tuỳ chỉnh không
+    const lb3 = document.createElement('span'); lb3.textContent = 'Animation tùy chỉnh:'; lb3.style.marginLeft = '8px'; bar.appendChild(lb3);
+    const cs = document.createElement('select'); cs.id = 'hbCustomSel';
+    [['all', 'Tạo cho tất cả'], ['none', 'Không tạo'], ['pick', 'Tự chọn…']].forEach(kv => { const o = document.createElement('option'); o.value = kv[0]; o.textContent = kv[1]; cs.appendChild(o); });
+    cs.value = 'all'; bar.appendChild(cs);
+    const pk = document.createElement('div'); pk.id = 'hbCustomPick'; pk.style.cssText = 'display:none;flex-basis:100%;gap:10px;flex-wrap:wrap;';
+    cks.forEach(k => { const l = document.createElement('label'); l.style.cssText = 'display:flex;align-items:center;gap:4px;cursor:pointer;'; const c = document.createElement('input'); c.type = 'checkbox'; c.value = k; c.checked = true; c.style.accentColor = '#c9a55e'; l.append(c, document.createTextNode(k.slice(7))); pk.appendChild(l); });
+    cs.onchange = () => { pk.style.display = cs.value === 'pick' ? 'flex' : 'none'; };
+    bar.appendChild(pk);
+  }
   const cbx = document.getElementById('hitboxAllFrames');
   if (cbx && cbx.parentNode && cbx.parentNode.style) cbx.parentNode.style.display = 'none';   // thay bằng ô chọn 3 cách
   hbRefreshBar();
@@ -3208,12 +3330,12 @@ function autoDetectHitboxes(image, W0, H0, cellSize, alphaThreshold) {
 }
 
 /* Mỗi frame một bộ hitbox riêng (Map frame → rects) */
-function autoDetectPerFrame(item, W0, H0, cell, thr) {
+function autoDetectPerFrame(item, W0, H0, cell, thr, pred) {
   const W = Math.max(1, Math.ceil(W0)), H = Math.max(1, Math.ceil(H0));
   const sets = new Map();
   const cnv = document.createElement('canvas'); cnv.width = W; cnv.height = H;
   const c2 = cnv.getContext('2d');
-  for (const f of collectFrameObjs(item)) {
+  for (const f of collectFrameObjs(item, pred)) {
     if (!f.img) continue;
     c2.clearRect(0, 0, W, H); c2.drawImage(f.img, 0, 0, W, H);
     let data; try { data = c2.getImageData(0, 0, W, H).data; } catch (e) { return null; }
@@ -3225,9 +3347,9 @@ function autoDetectPerFrame(item, W0, H0, cell, thr) {
   return sets;
 }
 /* Union alpha of ALL frames → hitbox mặc định (dự phòng) */
-function autoDetectAllFrames(item, W0, H0, cellSize, alphaThreshold) {
+function autoDetectAllFrames(item, W0, H0, cellSize, alphaThreshold, pred) {
   const W = Math.max(1, Math.ceil(W0)), H = Math.max(1, Math.ceil(H0));
-  const allFrames = collectAllFrames(item);
+  const allFrames = collectAllFrames(item, pred);
   if (!allFrames.length) return null;
   const cnv = document.createElement('canvas');
   cnv.width = W; cnv.height = H;
@@ -3263,17 +3385,26 @@ function hbAutoDetect() {
 
   const msel = document.getElementById('hbMethodSel');
   const method = (msel && msel.value) || 'perframe';
+  // Animation tuỳ chỉnh: tất cả / không / tự chọn (animation bị loại giữ nguyên hitbox hiện có)
+  const cm = (document.getElementById('hbCustomSel') || {}).value || 'all';
+  const picks = new Set(Array.from(document.querySelectorAll('#hbCustomPick input:checked')).map(x => x.value));
+  const pred = (k) => k.indexOf('custom:') !== 0 || cm === 'all' || (cm === 'pick' && picks.has(k));
+  const skipped = new Set(collectFrameObjs(item, (k) => !pred(k)));
+  const dropN = Array.from(hitboxState.frameSets.keys()).filter(f => !skipped.has(f)).length;
   let rects;
   if (method === 'perframe' || method === 'merge') {
-    rects = autoDetectAllFrames(item, hitboxState.W, hitboxState.H, cellSize, alphaThr);
+    rects = autoDetectAllFrames(item, hitboxState.W, hitboxState.H, cellSize, alphaThr, pred);
     if (rects === null) { toast('Không có frame nào để nhận diện', 'err'); return; }
     if (!rects.length) { toast('Không tìm thấy vùng đặc', 'err'); return; }
     if (method === 'perframe') {
-      hitboxState.frameSets = autoDetectPerFrame(item, hitboxState.W, hitboxState.H, cellSize, alphaThr) || new Map();
-      toast('Auto-detect: mỗi frame một hitbox riêng (' + hitboxState.frameSets.size + ' frame)', 'ok', 3200);
+      const ns = autoDetectPerFrame(item, hitboxState.W, hitboxState.H, cellSize, alphaThr, pred) || new Map();
+      const made = ns.size;
+      for (const kv of hitboxState.frameSets) if (skipped.has(kv[0])) ns.set(kv[0], kv[1]);
+      hitboxState.frameSets = ns;
+      toast('Auto-detect: mỗi frame một hitbox riêng (' + made + ' frame' + (skipped.size ? ', bỏ qua ' + skipped.size + ' frame animation tuỳ chỉnh' : '') + ')', 'ok', 3200);
     } else {
-      if (hitboxState.frameSets.size && !confirm('Hitbox riêng của ' + hitboxState.frameSets.size + ' frame sẽ bị xoá và dùng 1 hitbox chung. Tiếp tục?')) return;
-      hitboxState.frameSets = new Map();
+      if (dropN && !confirm('Hitbox riêng của ' + dropN + ' frame sẽ bị xoá và dùng 1 hitbox chung. Tiếp tục?')) return;
+      for (const f of Array.from(hitboxState.frameSets.keys())) if (!skipped.has(f)) hitboxState.frameSets.delete(f);
       toast('Auto-detect: gộp tất cả frame thành 1 hitbox (' + rects.length + ' vùng)', 'ok', 3200);
     }
     hitboxState.defBoxes = rects;   // hitbox chung = phần gộp mọi frame
@@ -3285,8 +3416,8 @@ function hbAutoDetect() {
   rects = autoDetectHitboxes(hitboxState.img, hitboxState.W, hitboxState.H, cellSize, alphaThr);
   if (rects === null) { toast('Không đọc được pixel', 'err'); return; }
   if (!rects.length) { toast('Không tìm thấy vùng đặc', 'err'); return; }
-  if (hitboxState.frameSets.size && !confirm('Hitbox riêng của ' + hitboxState.frameSets.size + ' frame sẽ bị xoá và dùng 1 hitbox chung. Tiếp tục?')) return;
-  hitboxState.frameSets = new Map();
+  if (dropN && !confirm('Hitbox riêng của ' + dropN + ' frame sẽ bị xoá và dùng 1 hitbox chung. Tiếp tục?')) return;
+  for (const f of Array.from(hitboxState.frameSets.keys())) if (!skipped.has(f)) hitboxState.frameSets.delete(f);
   hitboxState.defBoxes = rects;
   toast('Auto-detect: dùng frame ' + (hitboxState.cur ? 'đang chọn' : 'đầu tiên') + ' làm hitbox chung (' + rects.length + ' vùng)', 'ok', 3200);
   hbSetTarget(null);
@@ -3444,11 +3575,13 @@ function renderAnimFrames() {
     wrap.appendChild(e);
     return;
   }
+  frameToolsEnsure(wrap);
   anim.frames.forEach((f, i) => {
     const el = document.createElement('div');
     el.className = 'frame';
+    el.dataset.i = i;
     const img = document.createElement('img');
-    img.src = f.url;
+    img.src = f.url; img.draggable = false;
     el.appendChild(img);
     const num = document.createElement('div');
     num.className = 'fnum';
@@ -3462,7 +3595,91 @@ function renderAnimFrames() {
       renderAnimFrames(); renderInspector(); renderLayers(); scheduleSave();
     };
     el.appendChild(del);
+    frameBind(el, i, anim, wrap);
     wrap.appendChild(el);
+  });
+}
+function frameClone(f) { const c = Object.assign({}, f); if (f.hitboxes) c.hitboxes = f.hitboxes.map(h => Object.assign({}, h)); return c; }
+function frameToolsEnsure(wrap) {   // nút bật chế độ kéo đổi thứ tự frame
+  let bar = document.getElementById('animFrameTools');
+  if (!bar) {
+    bar = document.createElement('div'); bar.id = 'animFrameTools';
+    bar.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0;font-size:11px;color:#ada798;';
+    const b = document.createElement('button'); b.className = 'btn'; b.id = 'animReorderBtn';
+    b.onclick = () => { animCtx.reorder = !animCtx.reorder; frameToolsSync(); renderAnimFrames(); };
+    const h = document.createElement('div'); h.className = 'ev-hint'; h.id = 'animFrameHint'; h.style.cssText = 'flex:1;min-width:180px;margin:0;';
+    bar.append(b, h); wrap.parentNode.insertBefore(bar, wrap);
+  }
+  frameToolsSync();
+}
+function frameToolsSync() {
+  const on = !!(animCtx && animCtx.reorder), b = document.getElementById('animReorderBtn'), h = document.getElementById('animFrameHint');
+  if (b) { b.textContent = '⇅ Kéo đổi thứ tự: ' + (on ? 'BẬT' : 'tắt'); b.classList.toggle('accent', on); }
+  if (h) h.textContent = on ? 'Đang bật: nhấn giữ rồi kéo một thẻ để đổi vị trí. Tắt đi để nhấn giữ thẻ = sao chép frame.' : 'Nhấn giữ một thẻ frame (~0,6 giây) để sao chép ngay cạnh nó.';
+}
+function frameBind(card, i, anim, wrap) {
+  card.style.cssText += ';user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:' + (animCtx.reorder ? 'none' : 'manipulation') + ';';
+  card.oncontextmenu = (e) => e.preventDefault();
+  card.addEventListener('pointerdown', (e) => {
+    if (e.target.classList && e.target.classList.contains('fdel')) return;
+    const sx = e.clientX, sy = e.clientY, pid = e.pointerId, reorder = !!animCtx.reorder;
+    let tm = null, drag = false, ghost = null, ph = null, ended = false, ox = 0, oy = 0;
+    const tmv = (te) => { if (drag && te.cancelable) te.preventDefault(); };   // đang kéo thẻ: không cho trang cuộn theo ngón tay
+    const cleanup = () => {
+      clearTimeout(tm); ended = true;
+      window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', cancel); window.removeEventListener('touchmove', tmv);
+      if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+    };
+    const lift = (x, y) => {   // giống thanh thẻ dưới preview: thẻ bay theo tay, chỗ trống (khung nét đứt) mở ra tại vị trí thả
+      drag = true;
+      const r = card.getBoundingClientRect();
+      ghost = card.cloneNode(true);
+      ghost.style.cssText += ';position:fixed;left:' + r.left + 'px;top:' + r.top + 'px;width:' + r.width + 'px;height:' + r.height + 'px;pointer-events:none;z-index:99999;opacity:.92;transform:scale(1.12);box-shadow:0 8px 22px rgba(0,0,0,.65);';
+      document.body.appendChild(ghost);
+      ph = document.createElement('div'); ph.className = 'frame'; ph.style.cssText += ';border:2px dashed #c9a55e;background:rgba(201,165,94,.12);';
+      wrap.insertBefore(ph, card); card.style.display = 'none';   // thẻ gốc chỉ ẩn, không gỡ khỏi DOM (không làm đứt chuỗi cảm ứng)
+      ox = x - r.left; oy = y - r.top;
+      try { if (navigator.vibrate) navigator.vibrate(15); } catch (_) {}
+    };
+    const mv = (ev) => {
+      if (ended || ev.pointerId !== pid) return;
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      if (!reorder) { if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clearTimeout(tm); return; }
+      if (!drag) { if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return; lift(sx, sy); }
+      ghost.style.left = (ev.clientX - ox) + 'px'; ghost.style.top = (ev.clientY - oy) + 'px';
+      let best = null, bd = 1e9;
+      for (const c of wrap.children) {
+        if (c === card || c === ph || !c.classList.contains('frame')) continue;
+        const r = c.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+        const d = Math.hypot(ev.clientX - cx, (ev.clientY - cy) * 1.5);
+        if (d < bd) { bd = d; best = { c, r }; }
+      }
+      if (best && bd < 90) wrap.insertBefore(ph, ev.clientX < best.r.left + best.r.width / 2 ? best.c : best.c.nextSibling);
+    };
+    const finish = (apply) => {
+      const was = drag;
+      let order = null;
+      if (was && apply) { order = []; for (const c of wrap.children) { if (c === ph) order.push(i); else if (c !== card && c.classList.contains('frame')) order.push(+c.dataset.i); } }
+      cleanup();
+      if (was) {
+        if (order && order.length === anim.frames.length && order.some((v, k) => v !== k)) {
+          const old = anim.frames.slice(); for (let k = 0; k < order.length; k++) anim.frames[k] = old[order[k]];
+          scheduleSave(); renderInspector(); renderLayers();
+        }
+        renderAnimFrames();
+      }
+    };
+    const up = () => { if (!ended) finish(true); };
+    const cancel = () => { if (!ended) finish(false); };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', cancel);
+    window.addEventListener('touchmove', tmv, { passive: false });
+    if (!reorder) tm = setTimeout(() => {   // nhấn giữ = sao chép frame ngay cạnh
+      if (ended) return;
+      cleanup();
+      anim.frames.splice(i + 1, 0, frameClone(anim.frames[i]));
+      renderAnimFrames(); renderInspector(); renderLayers(); scheduleSave();
+      toast('Đã sao chép frame ' + (i + 1) + ' → frame ' + (i + 2), 'ok', 1800);
+    }, 600);
   });
 }
 
@@ -3874,11 +4091,21 @@ const ACTIONS = [
   ['respawn',       'Về vị trí xuất phát'],
   ['playAnim',      'Phát animation tuỳ chỉnh'],
   ['sendSignal',    'Gửi tín hiệu cho nhân vật khác'],
-  ['setBotAI',      'Đổi biến Bot AI']
+  ['setBotAI',      'Đổi biến Bot AI'],
+  ['forceJump',     'Ép nhảy'],
+  ['launch',        'Hất / đẩy (vận tốc)'],
+  ['flipFacing',    'Quay mặt / đổi hướng nhìn'],
+  ['setVisible',    'Ẩn / hiện hình ảnh (có thể N giây)'],
+  ['freeze',        'Đóng băng N giây (không đi/nhảy/bắn)'],
+  ['startBlockAnim','Chạy animation kỹ thuật của khối'],
+  ['startCamAnim',  'Chạy Camera Animation'],
+  ['setProps',      'Đổi thuộc tính NV/Khối khác'],
+  ['skipTo',        'Tua nhanh tới giây N (kể từ lúc bấm Chạy)'],
+  ['endGame',       'Kết thúc game / Làm lại màn']
 ];
 const TRIGGER_PARAM_DEF = {
   onHpBelow: { percent: 50 },
-  onKeyPress: { key: 'Fire', mode: 'press' },
+  onKeyPress: { key: 'Fire', ref: 'fire', mode: 'press' },
   onUIButton: { button: '', mode: 'press' },
   onSignal: { name: 'sig1', from: 'any' },
   onVar: { name: 'score', op: '>=', value: '10' },
@@ -3905,7 +4132,16 @@ const ACTION_PARAM_DEF = {
   playSound:      { frequency: 440, duration: 0.2, wave: 'sine' },
   setSpeed:       { multiplier: 2, duration: 3 },
   setGravity:     { multiplier: 0, duration: 3 },
-  setScale:       { multiplier: 1.5, duration: 3 }
+  setScale:       { multiplier: 1.5, duration: 3 },
+  forceJump:      { target: 'self', power: 1 },
+  launch:         { target: 'self', vx: 300, vy: -200, byFacing: true },
+  flipFacing:     { target: 'self', mode: 'flip' },
+  setVisible:     { target: 'self', mode: 'hide', duration: 0 },
+  freeze:         { target: 'self', seconds: 1 },
+  startBlockAnim: { block: '' },
+  setProps:       { target: 'self', dur: 0, props: {} },
+  skipTo:         { seconds: 10, mode: 'abs' },
+  endGame:        { mode: 'over' }
 };
 
 function renderVarsPanel(root) {
@@ -3941,6 +4177,15 @@ function targetOptions(withSelf) {
   State.items.filter(i => i.kind === 'sprite').forEach(i => o.push([i.id, i.name]));
   return o;
 }
+function uiKeyOptions() {   // [giá trị, nhãn, phím hiện tại] của các nút trong UI Editor (nút chính + nút tuỳ chỉnh)
+  const L = (State.ui && State.ui.layout) || {}, out = [];
+  [['left', 'Trái'], ['right', 'Phải'], ['jump', 'Nhảy'], ['down', 'Xuống'], ['fire', 'Bắn']].forEach(kv => {
+    const b = L[kv[0]]; if (!b) return;
+    out.push([kv[0], kv[1] + ' (' + keyLabel(b.key) + ')' + (b.show === false ? ' – đang ẩn' : ''), b.key]);
+  });
+  ((State.ui && State.ui.buttons) || []).forEach(b => out.push([b.id, (b.label || 'Nút') + ' (' + keyLabel(b.key) + ')', b.key]));
+  return out;
+}
 function allCustomAnimNames() {
   const set = new Set();
   State.items.forEach(i => { if (i.kind === 'sprite') Object.keys(i.animations || {}).forEach(k => { if (k.indexOf('custom:') === 0) set.add(k.slice(7)); }); });
@@ -3975,9 +4220,17 @@ function renderEventCard(item, ev, idx) {
     card.appendChild(row('Dưới (%)', numInput(tp.percent != null ? tp.percent : 50,
       v => tp.percent = clamp(v, 0, 100), 1, 0, 100)));
   } else if (ev.trigger === 'onKeyPress') {
-    card.appendChild(row('Phím', textInput(tp.key || 'Fire', v => tp.key = v)));
-    card.appendChild(el('div', 'ev-hint',
-      'Dùng tên phím: Fire, ArrowLeft, ArrowRight, ArrowUp, a, b, ...'));
+    const kopts = uiKeyOptions();   // các nút trong tab UI Editor
+    const kmatch = tp.ref ? kopts.find(o => o[0] === tp.ref) : kopts.find(o => o[2] === tp.key);
+    card.appendChild(row('Nút', selectInput(kmatch ? kmatch[0] : '__other', kopts.map(o => [o[0], o[1]]).concat([['__other', 'Phím khác… (gõ tên phím)']]), v => {
+      if (v === '__other') delete tp.ref;
+      else { tp.ref = v; tp.key = kopts.find(o => o[0] === v)[2]; }
+      renderInspector(); scheduleSave();
+    })));
+    if (!kmatch) card.appendChild(row('Phím', textInput(tp.key || '', v => { tp.key = v; delete tp.ref; })));
+    card.appendChild(el('div', 'ev-hint', kmatch
+      ? 'Chọn theo nút trong tab UI Editor: nếu sau này đổi phím của nút đó thì sự kiện tự theo. (Chọn "Phím khác…" để gõ tên phím như a, b, Enter.)'
+      : 'Tên phím: ArrowLeft, ArrowRight, ArrowUp, Fire, a, b, ... Hoặc chọn một nút trong menu "Nút" ở trên.'));
     card.appendChild(row('Kiểu', selectInput(tp.mode || 'press', [['press', 'Vừa nhấn'], ['hold', 'Đang giữ (lặp)'], ['release', 'Vừa nhả']], v => { tp.mode = v; renderInspector(); })));
     if (tp.mode === 'hold') card.appendChild(row('Lặp mỗi (s)', numInput(tp.repeat != null ? tp.repeat : 0.2, v => tp.repeat = Math.max(0.05, v), 0.05, 0.05)));
   } else if (ev.trigger === 'onUIButton') {
@@ -4141,6 +4394,71 @@ function renderEventCard(item, ev, idx) {
       break;
     case 'respawn':
       card.appendChild(el('div', 'ev-hint', 'Đưa về vị trí lúc bấm Chạy.'));
+      break;
+    case 'forceJump':
+      r('Nhân vật', selectInput(ap.target || 'self', targetOptions(true), v => { ap.target = v; scheduleSave(); }));
+      r('Lực nhảy ×', numInput(ap.power != null ? ap.power : 1, v => ap.power = Math.max(0, v), 0.1, 0));
+      card.appendChild(el('div', 'ev-hint', 'Nhảy ngay dù đang ở trên không (nhân với "Độ cao nhảy" của nhân vật).'));
+      break;
+    case 'launch':
+      r('Nhân vật', selectInput(ap.target || 'self', targetOptions(true), v => { ap.target = v; scheduleSave(); }));
+      r('Vận tốc X (px/s)', numInput(ap.vx != null ? ap.vx : 300, v => ap.vx = v, 10));
+      r('Vận tốc Y (px/s)', numInput(ap.vy != null ? ap.vy : -200, v => ap.vy = v, 10));
+      r('Theo hướng nhìn', checkbox(ap.byFacing !== false, v => { ap.byFacing = v; scheduleSave(); }));
+      card.appendChild(el('div', 'ev-hint', 'Y âm = hất lên. Bật "theo hướng nhìn": X dương = về phía nhân vật đang quay mặt. Lực ngang giảm dần.'));
+      break;
+    case 'flipFacing':
+      r('Nhân vật', selectInput(ap.target || 'self', targetOptions(true), v => { ap.target = v; scheduleSave(); }));
+      r('Kiểu', selectInput(ap.mode || 'flip', [['flip', 'Đảo hướng'], ['left', 'Quay sang trái'], ['right', 'Quay sang phải']], v => { ap.mode = v; scheduleSave(); }));
+      break;
+    case 'setVisible':
+      r('Nhân vật', selectInput(ap.target || 'self', targetOptions(true), v => { ap.target = v; scheduleSave(); }));
+      r('Kiểu', selectInput(ap.mode || 'hide', [['hide', 'Ẩn'], ['show', 'Hiện'], ['toggle', 'Đảo']], v => { ap.mode = v; scheduleSave(); }));
+      r('Trong (s)', numInput(ap.duration != null ? ap.duration : 0, v => ap.duration = Math.max(0, v), 0.1, 0));
+      card.appendChild(el('div', 'ev-hint', 'Trong = 0: giữ mãi. > 0: hết N giây tự trở lại như cũ. Chỉ ẩn hình ảnh, nhân vật vẫn còn va chạm.'));
+      break;
+    case 'freeze':
+      r('Nhân vật', selectInput(ap.target || 'self', targetOptions(true), v => { ap.target = v; scheduleSave(); }));
+      r('Thời gian (s)', numInput(ap.seconds != null ? ap.seconds : 1, v => ap.seconds = Math.max(0, v), 0.1, 0));
+      break;
+    case 'startBlockAnim': {
+      const bl = State.items.filter(x => x.kind === 'block' && x.techAnim && x.techAnim.enabled);
+      if (!bl.length) card.appendChild(el('div', 'ev-hint', 'Chưa có khối nào bật Animation Kỹ Thuật.'));
+      else { if (!bl.some(b => b.id === ap.block)) ap.block = bl[0].id; r('Khối', selectInput(ap.block, bl.map(b => [b.id, b.name]), v => { ap.block = v; scheduleSave(); })); }
+      break;
+    }
+    case 'skipTo':
+      r('Kiểu', selectInput(ap.mode || 'abs', [['abs', 'Tới giây N (từ lúc bấm Chạy)'], ['add', 'Tới N giây sau lúc bấm']], v => { ap.mode = v; scheduleSave(); }));
+      r('Giây (N)', numInput(ap.seconds != null ? ap.seconds : 10, v => ap.seconds = Math.max(0, Math.min(3600, v)), 1, 0));
+      card.appendChild(el('div', 'ev-hint', 'Game tua nhanh (có thanh tiến độ, không tiếng) tới giây N rồi chạy tiếp. Chỉ tua tiến: nếu đã qua giây N thì không làm gì. Đang tua thì bỏ qua lệnh tua khác.'));
+      break;
+    case 'startCamAnim':
+      card.appendChild(el('div', 'ev-hint', 'Chạy chuỗi Camera Animation (tab Camera). Nếu đang chạy thì theo mục "Nếu kích hoạt lại" của nó.'));
+      break;
+    case 'setProps': {
+      const pool = State.items.filter(x => true).map(x => [x.id, (x.id === item.id ? 'Chính nó: ' : (x.kind === 'sprite' ? 'NV: ' : 'Khối: ')) + x.name]);
+      if (ap.target === 'self' || !pool.some(o => o[0] === ap.target)) { ap.target = item.id; if (!ap.props) ap.props = {}; }
+      if (!ap.props) ap.props = {};
+      if (ap.dur == null) ap.dur = 0;
+      const tgt = State.items.find(x => x.id === ap.target);
+      r('Đối tượng', selectInput(ap.target, pool, v => { ap.target = v; ap.props = {}; renderInspector(); scheduleSave(); }));
+      r('Mượt trong (s)', numInput(ap.dur, v => { ap.dur = Math.max(0, v); }, 0.1, 0));
+      card.appendChild(el('div', 'ev-hint', 'Tích ô trước thuộc tính muốn đổi, không tích thì giữ nguyên. Mượt 0 giây = đổi ngay; thuộc tính kiểu số đổi dần nếu > 0.'));
+      if (tgt) for (const g of RT.PROP_DEFS[tgt.kind]) {
+        const det = document.createElement('details');
+        const used = g[1].some(d => ap.props[d[0]] && ap.props[d[0]].on);
+        det.open = used;
+        const sm = document.createElement('summary'); sm.textContent = g[0] + (used ? ' •' : '');
+        sm.style.cssText = 'cursor:pointer;font-size:11px;font-weight:800;color:#c9a55e;margin:6px 0 4px;';
+        det.appendChild(sm);
+        for (const d of g[1]) det.appendChild(taPropRow(ap, tgt, d));
+        card.appendChild(det);
+      }
+      break;
+    }
+    case 'endGame':
+      r('Kiểu', selectInput(ap.mode || 'over', [['over', 'Game Over'], ['restart', 'Làm lại màn']], v => { ap.mode = v; scheduleSave(); }));
+      card.appendChild(el('div', 'ev-hint', 'Game Over: hiện màn hình Game Over nếu đã bật (không thì NV chính chết). Làm lại màn: chạy lại từ đầu, bỏ qua Menu.'));
       break;
     case 'destroySelf':
       card.appendChild(el('div', 'ev-hint', 'Không có tham số.'));
@@ -4353,7 +4671,7 @@ function renderSpriteInspector(root, item) {
   item.events.forEach((ev, i) => evList.appendChild(renderEventCard(item, ev, i)));
   root.appendChild(evList);
 
-  const addEv = el('button', 'btn accent', '＋ Thêm biến');
+  const addEv = el('button', 'btn accent', '＋ Thêm sự kiện');
   addEv.style.width = '100%'; addEv.style.marginTop = '4px';
   addEv.onclick = () => {
     item.events.push({
@@ -4376,9 +4694,14 @@ function renderSpriteInspector(root, item) {
     root.appendChild(hint);
   }
 
-  const del = el('button', 'btn danger full', 'Xoá ' + (isBot ? 'bot' : 'nhân vật'));
+  const delRow = el('div'); delRow.style.cssText = 'display:flex;gap:8px;';
+  const cpy = el('button', 'btn full', '⧉ Sao chép ' + (isBot ? 'bot' : 'NV'));
+  cpy.onclick = () => duplicateItem(item.id);
+  const del = el('button', 'btn danger full', 'Xoá ' + (isBot ? 'bot' : 'NV'));
   del.onclick = () => deleteItem(item.id);
-  root.appendChild(del);
+  cpy.style.cssText = del.style.cssText = 'flex:1;width:auto;';
+  delRow.append(cpy, del);
+  root.appendChild(delRow);
 }
 
 function nativeSize(it) {   // kích thước gốc của ảnh đầu tiên (idle/default)
@@ -5024,6 +5347,7 @@ function play(opts) {
       it._touchSet = new Set();
       it._flash = null;
       it._speedBuff = null; it._gravityBuff = null; it._scaleBuff = null;
+      it._kx = 0; it._ky = 0; it._freeze = 0; it._hideT = 0;
       it._startFired = false;
       it._prevHp = null;
       it._idleTime = 0;
@@ -5056,6 +5380,7 @@ function play(opts) {
   RT.scrDone(State);   // khối trên Menu/Game Over: bắt đầu phiên chơi từ đúng trạng thái thiết kế
   const pm = (!W && !(opts && opts.noPrev) && Prev.mode !== 'default') ? (opts && opts.silent ? 'at' : Prev.mode) : null;   // preview theo giây: bỏ qua Menu, tính từ lúc vào game
   if (pm) State.time = 0;
+  State._t0 = State.time;   // mốc "lúc bấm Chạy" (dùng cho hành động tua tới giây N)
   State.screen = (W || pm || (opts && opts.skipMenu)) ? 'play' : RT.initialScreen(State.ui);   // có Menu thì hiện Menu trước
   State._scrT = 0; State._overT = 0; State._scrDown = null;
   if (State.screen === 'play' && !pm) State.bgmCtl.trigger('start');
@@ -5475,8 +5800,11 @@ function loopBody(t) {
 
   if (State.playing) {
     RT.updateScreens(State, raw);
-    if (RT.worldRuns(State)) RT.runFixed(State, raw, stepWorld);
+    if (RT.worldRuns(State) && !State._ff) RT.runFixed(State, raw, stepWorld);
+    RT.ffRun(State);
+    if (State._req === 'restart') { State._req = null; stop(); play({ skipMenu: true }); return; }   // hành động "Làm lại màn"
     RT.renderInterp(ctx, State, { editor: false }, State._alpha);
+    RT.drawFF(ctx, State, VW, VH);
     if (State.opts && State.opts.showFps) RT.drawFps(ctx, State, raw);
   } else {
     const dt = Math.min(0.05, raw);
@@ -5999,7 +6327,7 @@ async function renderSettings() {
   const lines = [
     ['Dự án', meta ? meta.name : '-'], ['Nhân vật / Bot', st.sprites], ['Khối', st.blocks],
     ['Frame ảnh', st.frames + ' (~' + fmtSize(st.bytes) + ')'], ['Hitbox', st.hb], ['Sự kiện', st.events],
-    ['Dung lượng dự án', meta ? fmtSize(meta.size || 0) : '-'], ['Nơi lưu', Store.name()], ['Phiên bản', 'Alpha 9.5.0']
+    ['Dung lượng dự án', meta ? fmtSize(meta.size || 0) : '-'], ['Nơi lưu', Store.name()], ['Phiên bản', 'Beta 1.0.0']
   ];
   try {
     if (navigator.storage && navigator.storage.estimate) {
@@ -6058,7 +6386,7 @@ function downloadBackupZip() {   // ZIP = TenDuAn.mnhr (không nhúng ảnh/nh�
     const meta = Projects.meta(State.currentProjectId), name = backupName();
     const ex = Exporter.extractAssets(serialize());
     const files = {};
-    files[name + '.mnhr'] = JSON.stringify({ mnhr: 1, engine: 'Alpha 9.5.0', name: meta ? meta.name : 'Dự án', savedAt: Date.now(), data: ex.data });
+    files[name + '.mnhr'] = JSON.stringify({ mnhr: 1, engine: 'Beta 1.0.0', name: meta ? meta.name : 'Dự án', savedAt: Date.now(), data: ex.data });
     for (const pth in ex.files) files[pth] = ex.files[pth];
     const bytes = Exporter.makeZip(files);
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
@@ -6074,7 +6402,7 @@ async function importBackupZip(file) {
   const mn = Object.keys(files).filter(k => /\.mnhr$/i.test(k)).sort((a, b) => a.split('/').length - b.split('/').length)[0];
   if (!mn) { toast('ZIP này không có file .mnhr', 'err', 4000); return; }
   let obj;
-  try { obj = JSON.parse(new TextDecoder().decode(files[mn]).trim()); } catch (e) { toast('File .mnhr trong ZIP bị hỏng', 'err', 4000); return; }
+  try { obj = safeParse(new TextDecoder().decode(files[mn]).trim()); } catch (e) { toast('File .mnhr trong ZIP bị hỏng', 'err', 4000); return; }
   const data = obj && obj.data ? obj.data : obj;
   if (!data || !Array.isArray(data.items)) { toast('File .mnhr thiếu dữ liệu dự án', 'err', 4000); return; }
   const dir = mn.indexOf('/') >= 0 ? mn.slice(0, mn.lastIndexOf('/') + 1) : '';
@@ -6100,7 +6428,7 @@ async function importBackupZip(file) {
 }
 function mnhrText() {
   const meta = Projects.meta(State.currentProjectId);
-  return JSON.stringify({ mnhr: 1, engine: 'Alpha 9.5.0', name: meta ? meta.name : 'Dự án', savedAt: Date.now(), data: serialize() });
+  return JSON.stringify({ mnhr: 1, engine: 'Beta 1.0.0', name: meta ? meta.name : 'Dự án', savedAt: Date.now(), data: serialize() });
 }
 function downloadMnhr() {
   try {
@@ -6126,7 +6454,7 @@ async function copyMnhr() {
 }
 async function importMnhrText(text) {
   let obj;
-  try { obj = JSON.parse(String(text).trim()); } catch (e) { toast('Không phải file .mnhr hợp lệ', 'err', 4000); return; }
+  try { obj = safeParse(String(text).trim()); } catch (e) { toast('Không phải file .mnhr hợp lệ', 'err', 4000); return; }
   return importMnhrObject(obj);
 }
 async function importMnhrObject(obj) {
@@ -6255,7 +6583,7 @@ const TA_CSS = '#taModal .modal-box{width:min(780px,98vw);max-width:98vw;max-hei
   '#taHead{grid-column:1/-1;position:static;}#taPrevWrap{grid-column:1;grid-row:2;position:static;overflow:auto;}' +
   '#taBody{grid-column:2;grid-row:2;overflow:auto;max-height:none;}#taModal .modal-actions{display:none;}}';
 function newTechAnim() {
-  return { enabled: true, trigger: { type: 'start', delay: 0, name: '', button: '', cond: { var: '', op: '>=', value: '1' } }, repeat: 'none', count: 0,
+  return { enabled: true, trigger: { type: 'start', delay: 0, name: '', button: '', cond: { var: '', op: '>=', value: '1' } }, repeat: 'none', repMode: 'all', count: 0,
     carry: true, once: false, retrigger: 'ignore', space: 'rel', origin: { x: 0, y: 0 }, hitScale: true, hitRot: true, steps: [], rules: [] };
 }
 function newTechStep(ta, it) {
@@ -6276,6 +6604,7 @@ function sanitizeTech(t) {
     cond: { var: String((tg.cond && tg.cond.var) || ''), op: String((tg.cond && tg.cond.op) || '>='), value: String(tg.cond && tg.cond.value != null ? tg.cond.value : '1') } };
   if (typeof t.fadeColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(t.fadeColor)) out.fadeColor = t.fadeColor;
   out.repeat = ['none', 'loop', 'pingpong'].indexOf(t.repeat) >= 0 ? t.repeat : 'none';
+  out.repMode = t.repMode === 'step' ? 'step' : 'all';
   out.count = Math.max(0, Math.round(num(t.count, 0)));
   out.once = !!t.once; out.retrigger = t.retrigger === 'restart' ? 'restart' : 'ignore'; out.space = t.space === 'abs' ? 'abs' : 'rel';
   const ids = {};
@@ -6288,6 +6617,7 @@ function sanitizeTech(t) {
     });
     const a = (st && st.after) || {};
     return { id, name: String((st && st.name) || ('Bước ' + (i + 1))), dur: Math.max(0, num(st && st.dur, 1)),
+      rep: ['once', 'loop', 'pingpong'].indexOf(st && st.rep) >= 0 ? st.rep : 'once', rn: Math.max(1, Math.min(999, Math.round(num(st && st.rn, 2)))),
       after: { ref: a.ref ? String(a.ref) : 'start', mode: a.mode === 'start' ? 'start' : 'end', delay: Math.max(0, num(a.delay, 0)) },
       props, ease: TA_EASE.some(e => e[0] === (st && st.ease)) ? st.ease : 'linear',
       bez: (st && Array.isArray(st.bez) && st.bez.length === 4) ? st.bez.map(v => num(v, 0)) : [0.25, 0.1, 0.25, 1] };
@@ -6322,7 +6652,7 @@ function taDrawCam() {   // xem trước đúng góc nhìn camera (zoom/xoay/fad
   taTimeline();
 }
 function taOtherT(ta, T, t) {   // thời điểm tương ứng trong chuỗi của khối khác (theo kiểu lặp của nó)
-  const lp = ta.repeat || 'none', cnt = Math.max(0, Math.round(ta.count || 0));
+  const lp = RT.loopOf(ta), cnt = Math.max(0, Math.round(ta.count || 0));
   if (lp === 'none') return Math.min(t, T);
   const period = lp === 'pingpong' ? 2 * T : T, cyc = Math.floor(t / period);
   if (cnt > 0 && cyc >= cnt) return lp === 'pingpong' ? 0 : T;
@@ -6377,7 +6707,7 @@ function taDraw() {
   path.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.stroke(); g.setLineDash([]);
   g.font = (11 / sc) + 'px sans-serif';
   ta.steps.forEach((st, i) => {
-    const a = RT.evalTech(it, ta, sched.S[st.id], sched), b2 = RT.evalTech(it, ta, sched.S[st.id] + st.dur, sched);
+    const a = RT.evalTech(it, ta, sched.S[st.id], sched), b2 = RT.evalTech(it, ta, sched.S[st.id] + RT.stepEff(ta, st), sched);
     [[a, 'A', '#7fbf63'], [b2, 'B', '#e0a030']].forEach(m => {
       g.fillStyle = m[2]; g.beginPath(); g.arc(it.x + m[0].dx, it.y + m[0].dy, 4 / sc, 0, 7); g.fill();
       g.fillText((i + 1) + m[1], it.x + m[0].dx + 6 / sc, it.y + m[0].dy - 6 / sc);
@@ -6421,7 +6751,7 @@ function taTimeline() {
   const pad = 6 * dpr, X = (t) => pad + t / T * (w - 2 * pad);
   ta.steps.forEach((st, i) => {
     g.fillStyle = st.id === taUI.sel ? '#e0a030' : 'rgba(130,160,220,.8)';
-    g.fillRect(X(sc.S[st.id]), (4 + (i % 3) * 7) * dpr, Math.max(2 * dpr, X(sc.S[st.id] + st.dur) - X(sc.S[st.id])), 5 * dpr);
+    g.fillRect(X(sc.S[st.id]), (4 + (i % 3) * 7) * dpr, Math.max(2 * dpr, X(sc.S[st.id] + RT.stepEff(ta, st)) - X(sc.S[st.id])), 5 * dpr);
   });
   ta.rules.forEach(rl => {
     const t = taRuleTime(ta, sc, rl); if (t == null) return;
@@ -6608,6 +6938,13 @@ function taStepForm(st, ta, it, box) {
   const order = ta.steps.indexOf(st);
   box.appendChild(row('Tên', textInput(st.name, v => { st.name = v; taRefreshList(); })));
   box.appendChild(row('Thời gian chạy (s)', numInput(st.dur, v => { st.dur = Math.max(0, v); taRefreshAll(); }, 0.1, 0)));
+  if (ta.repMode === 'step') {   // lặp riêng cho từng bước
+    box.appendChild(row('Lặp bước này', selectInput(st.rep || 'once', [['once', 'Chạy 1 lần'], ['loop', 'Lặp lại'], ['pingpong', 'Ping-pong (đi rồi quay về)']], v => { st.rep = v; if (!(st.rn >= 1)) st.rn = 2; taRefreshAll(); taRender(); })));
+    if (st.rep && st.rep !== 'once') {
+      box.appendChild(row('Số lần', numInput(st.rn >= 1 ? st.rn : 2, v => { st.rn = Math.max(1, Math.min(999, Math.round(v))); taRefreshAll(); }, 1, 1)));
+      box.appendChild(el('div', 'ev-hint', 'Bước này chạy tổng cộng ' + (RT.stepEff(ta, st)).toFixed(2) + ' giây. Các bước đặt "sau bước này" tự lùi theo. Ping-pong 1 lần = đi rồi quay về, kết thúc ở giá trị đầu.'));
+    }
+  }
   const others = ta.steps.filter(x => x !== st).map(x => [x.id, x.name]);
   box.appendChild(row('Bắt đầu', selectInput(st.after.ref, [['start', 'Lúc kích hoạt chuỗi']].concat(others), v => { st.after.ref = v; taRender(); })));
   if (st.after.ref !== 'start') box.appendChild(row('…khi bước đó', selectInput(st.after.mode, [['end', 'KẾT THÚC'], ['start', 'BẮT ĐẦU']], v => { st.after.mode = v; taRefreshAll(); })));
@@ -6665,6 +7002,7 @@ function taStepForm(st, ta, it, box) {
   [up, dn, dp, dl].forEach(b => bar.appendChild(b)); box.appendChild(bar);
 }
 function taCurveRefresh(st) { const cv = document.getElementById('taCurve'); if (cv) taCurve(cv, st); }
+function taPropRefresh() { const m = document.getElementById('taModal'); if (m && m.classList.contains('show')) taRender(); else renderInspector(); }
 function taPropRow(p, t, d) {   // 1 dòng thuộc tính: tích "đổi" rồi chỉnh giá trị
   const key = d[0], type = d[2], cur = RT.getProp(t, key);
   const q = p.props[key];
@@ -6674,12 +7012,12 @@ function taPropRow(p, t, d) {   // 1 dòng thuộc tính: tích "đổi" rồi c
   on.onchange = () => {
     if (on.checked) p.props[key] = { on: true, mode: 'set', value: type === 'bool' ? (cur ? 'on' : 'off') : cur };
     else delete p.props[key];
-    taRender(); scheduleSave();
+    taPropRefresh(); scheduleSave();
   };
   wrap.appendChild(on);
   if (q && q.on) {
     if (type === 'num') {
-      const ms = selectInput(q.mode || 'set', [['set', '='], ['add', '+'], ['mul', '×']], v => { q.mode = v; q.value = v === 'set' ? cur : v === 'add' ? 0 : 1; taRender(); });
+      const ms = selectInput(q.mode || 'set', [['set', '='], ['add', '+'], ['mul', '×']], v => { q.mode = v; q.value = v === 'set' ? cur : v === 'add' ? 0 : 1; taPropRefresh(); });
       ms.style.cssText += 'flex:0 0 54px;';
       wrap.appendChild(ms);
       wrap.appendChild(numInput(q.value, v => q.value = v, 0.1));
@@ -6837,7 +7175,7 @@ async function taImportJson() {
   let txt = (box && box.value && box.value.trim()) ? box.value : '';
   if (!txt) { try { txt = await navigator.clipboard.readText(); } catch (_) {} }
   if (!txt || !txt.trim()) { toast('Chưa có JSON — copy ở khối khác hoặc dán vào ô bên dưới rồi bấm lại', 'err', 4500); return; }
-  let obj; try { obj = JSON.parse(txt); } catch (e) { toast('Không phải JSON hợp lệ', 'err'); return; }
+  let obj; try { obj = safeParse(txt); } catch (e) { toast('Không phải JSON hợp lệ', 'err'); return; }
   const raw = (obj && obj.mnhr === 'techAnim') ? obj.techAnim : ((obj && Array.isArray(obj.steps)) ? obj : null);
   const nt = sanitizeTech(raw);
   if (!nt) { toast('JSON không phải chuỗi Animation Kỹ Thuật', 'err'); return; }
@@ -6876,8 +7214,10 @@ function taRender() {
   add(row('Chỉ chạy 1 lần', checkbox(ta.once, v => ta.once = v)));
   add(row('Nếu kích hoạt lại', selectInput(ta.retrigger, [['ignore', 'Bỏ qua khi đang chạy'], ['restart', 'Chạy lại từ đầu']], v => ta.retrigger = v)));
   add(sectionHeader('Lặp & toạ độ'));
-  add(row('Lặp', selectInput(ta.repeat, [['none', 'Chạy 1 lần'], ['loop', 'Lặp lại'], ['pingpong', 'Đi rồi quay về (ping-pong)']], v => { ta.repeat = v; taRender(); })));
-  if (ta.repeat !== 'none') add(row('Số lần (0 = vô hạn)', numInput(ta.count, v => ta.count = Math.max(0, Math.round(v)), 1, 0)));
+  add(row('Kiểu lặp', selectInput(ta.repMode || 'all', [['all', 'Cả chuỗi (kiểu cũ)'], ['step', 'Từng bước (kiểu mới)']], v => { ta.repMode = v; taRender(); taDraw(); })));
+  if (ta.repMode === 'step') add(el('div', 'ev-hint', 'Cả chuỗi chạy 1 lần. Mở từng bước ở danh sách bên dưới để chọn "Lặp bước này": chạy 1 lần / lặp lại / ping-pong và số lần riêng.'));
+  else add(row('Lặp', selectInput(ta.repeat, [['none', 'Chạy 1 lần'], ['loop', 'Lặp lại'], ['pingpong', 'Đi rồi quay về (ping-pong)']], v => { ta.repeat = v; taRender(); })));
+  if (ta.repMode !== 'step' && ta.repeat !== 'none') add(row('Số lần (0 = vô hạn)', numInput(ta.count, v => ta.count = Math.max(0, Math.round(v)), 1, 0)));
   add(row('Toạ độ', selectInput(ta.space, [['rel', taIsCam() ? 'Tương đối (cộng vào vị trí camera đang bám)' : 'Tương đối (cộng vào vị trí khối)'], ['abs', 'Tuyệt đối (toạ độ thế giới)']], v => {
     if (v !== ta.space) {   // đổi hệ toạ độ: quy đổi các giá trị X, Y đã nhập
       const k = v === 'abs' ? 1 : -1;
@@ -6901,7 +7241,7 @@ function taRender() {
   const sc = RT.techSchedule(ta, taUI.item);
   ta.steps.forEach((st, i) => {
     const c = el('div'); c.style.cssText = 'border:1px solid ' + (taUI.sel === st.id ? '#e0a030' : '#2e3648') + ';padding:6px;margin-bottom:4px;cursor:pointer;';
-    c.textContent = (i + 1) + '. ' + st.name + ' · bắt đầu ' + sc.S[st.id].toFixed(2) + 's · dài ' + st.dur + 's';
+    c.textContent = (i + 1) + '. ' + st.name + ' · bắt đầu ' + sc.S[st.id].toFixed(2) + 's · dài ' + st.dur + 's' + (ta.repMode === 'step' && st.rep && st.rep !== 'once' ? ' ×' + (st.rn || 1) + (st.rep === 'pingpong' ? ' ping-pong' : ' lặp') + ' = ' + RT.stepEff(ta, st).toFixed(2) + 's' : '');
     c.onclick = () => { taUI.sel = st.id; taRender(); };
     add(c);
   });
@@ -7144,7 +7484,7 @@ const Exporter = (function () {
       .replace(/<\/script/gi, '<\\/script')
       .replace(/<!--/g, '<\\!--');
     const customSrc = (customControlCode && customControlCode.trim())
-      ? JSON.stringify(customControlCode) : '""';
+      ? JSON.stringify(customControlCode).replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--') : '""';
 
     const L = [];
     L.push('<!DOCTYPE html>');
@@ -7354,7 +7694,7 @@ const Exporter = (function () {
     L.push('  if (!lastT) lastT = t;');
     L.push('  var raw = (t-lastT)/1000; lastT = t; if (raw < 0) raw = 0;');
     L.push('  RT.updateScreens(state, raw);');
-    L.push('  if (RT.worldRuns(state)) RT.runFixed(state, raw, function(dt){');
+    L.push('  if (RT.worldRuns(state) && !state._ff) RT.runFixed(state, raw, function(dt){');
     L.push('    RT.snapshotPrev(state);');
     L.push('    {');
     L.push('      state.time += dt;');
@@ -7373,9 +7713,12 @@ const Exporter = (function () {
     L.push('      RT.updateCamAnim(state, dt);');
     L.push('    }');
     L.push('  });');
+    L.push('  RT.ffRun(state);');
+    L.push('  if (state._req === "restart") { try { sessionStorage.setItem("mnhr_skip", "1"); } catch(_){} location.reload(); return; }');
     L.push('  RT.updateBGM(state, raw);');
     L.push('  ctx.setTransform(RES,0,0,RES,0,0); ctx.imageSmoothingEnabled = !(data.res && data.res.pixel);');
     L.push('  RT.renderInterp(ctx, state, { editor: false }, state._alpha);');
+    L.push('  RT.drawFF(ctx, state, VW, VH);');
     L.push('  if (state.opts && state.opts.showFps) RT.drawFps(ctx, state, raw);');
     L.push('  } catch(e){ if(!loop.err){ loop.err=1; console.error(e); } }');
     L.push('  requestAnimationFrame(loop);');
@@ -7560,6 +7903,141 @@ const Exporter = (function () {
 /* ============================================================
    INIT
    ============================================================ */
+/* ============================================================
+   MEONEHERO PACK (file bổ trợ): nhập từ bảng bấm vào chữ "Engine" ở góc; lưu trong Store (OPFS/IndexedDB/localStorage)
+   Pack là file .js tự gọi MNHR.Support.register({ name, version, apiVersion: 1, features: [{id,name}], ui(container, api) })
+   ============================================================ */
+const MNHR_DISCORD = '';   // ← dán link mời Discord vào đây (vd 'https://discord.gg/xxxx'); để trống thì nút báo "chưa có link"
+const PACK_KEY = 'pack.js', PACK_API = 1;
+const Pack = { def: null, status: 'none', err: '', hash: '', size: 0, running: false };
+const Support = {
+  api: PACK_API,
+  register(def) {   // Pack gọi hàm này khi được nạp
+    if (!Pack.running) return;
+    if (!def || typeof def !== 'object') { Pack.regErr = 'register cần một object'; return; }
+    if (+def.apiVersion !== PACK_API) { Pack.regErr = 'Pack dùng apiVersion ' + def.apiVersion + ', engine này cần ' + PACK_API; return; }
+    const str = (v, n) => String(v == null ? '' : v).slice(0, n);
+    Pack.def = {
+      name: str(def.name || 'Meonehero Pack', 80), version: str(def.version || '?', 40),
+      features: (Array.isArray(def.features) ? def.features : []).slice(0, 200).map(f => ({ id: str(f && f.id, 60), name: str(f && (f.name || f.id), 120) })),
+      ui: typeof def.ui === 'function' ? def.ui : null
+    };
+  }
+};
+async function packHash(text) {
+  try { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)); return Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 16); }
+  catch (e) { return '—'; }
+}
+function packRun(code) {   // chạy file Pack bằng thẻ script (Blob). Trả về chuỗi lỗi hoặc null nếu OK
+  return new Promise(res => {
+    let err = null;
+    const onErr = (e) => { if (!err) err = (e && e.message) || 'lỗi khi chạy Pack'; };
+    window.addEventListener('error', onErr);
+    const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+    const sc = document.createElement('script');
+    const done = () => { window.removeEventListener('error', onErr); URL.revokeObjectURL(url); sc.remove(); Pack.running = false; res(err); };
+    sc.onload = done; sc.onerror = () => { err = err || 'Không chạy được file (sai cú pháp?)'; done(); };
+    Pack.running = true; Pack.def = null; Pack.regErr = ''; sc.src = url; document.head.appendChild(sc);
+  });
+}
+async function packLoad(code, remember) {   // nạp + kiểm tra; remember=true thì lưu vào Store khi hợp lệ
+  Pack.hash = await packHash(code); Pack.size = code.length; Pack.err = '';
+  let err = await packRun(code); if (Pack.regErr) err = Pack.regErr;
+  if (err) { Pack.status = 'error'; Pack.err = err; Pack.def = null; return false; }
+  if (!Pack.def) { Pack.status = 'error'; Pack.err = 'File này không phải Meonehero Pack (không gọi MNHR.Support.register).'; return false; }
+  Pack.status = 'ok';
+  if (remember) { try { await Store.set(PACK_KEY, code); } catch (e) { Pack.err = 'Đã nạp nhưng không lưu được: ' + ((e && e.message) || e); } }
+  return true;
+}
+async function packBoot() {   // lúc mở editor: nạp lại Pack đã lưu (nếu có)
+  try {
+    const code = await Store.get(PACK_KEY);
+    if (code) { Pack.status = 'loading'; await packLoad(code, false); }
+  } catch (e) { Pack.status = 'error'; Pack.err = (e && e.message) || String(e); }
+}
+function packReadFile(file) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result || '')); r.onerror = () => rej(r.error); r.readAsText(file); });
+}
+async function packImport(file) {
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) { toast('File quá lớn cho một Pack (>5MB)', 'err', 4000); return; }
+  let code; try { code = await packReadFile(file); } catch (e) { toast('Không đọc được file', 'err'); return; }
+  const h = await packHash(code), had = Pack.status === 'ok';
+  if (!confirm('Pack là file code chạy trực tiếp trong editor (có quyền như chính engine).\nChỉ nhập file bạn lấy từ nguồn chính thức.\n\nTên file: ' + file.name + '\nMã kiểm tra (SHA-256, 16 ký tự đầu): ' + h + '\n\nNhập file này?')) return;
+  if (had) {   // đã có Pack đang chạy: lưu bản mới, dùng sau khi tải lại trang (tránh chạy 2 Pack cùng lúc)
+    if (!/MNHR\.Support\.register/.test(code)) { toast('File này không phải Meonehero Pack', 'err', 4000); return; }
+    try { await Store.set(PACK_KEY, code); Pack.pending = h; toast('Đã lưu bản mới. Tải lại trang để dùng.', 'ok', 4500); } catch (e) { toast('Không lưu được: ' + ((e && e.message) || e), 'err', 4000); }
+  } else {
+    const ok = await packLoad(code, true);
+    toast(ok ? 'Đã nhập Pack: ' + Pack.def.name + ' v' + Pack.def.version : 'Nhập thất bại: ' + Pack.err, ok ? 'ok' : 'err', 4500);
+  }
+  renderPackModal();
+}
+async function packRemove() {
+  if (!confirm('Gỡ Meonehero Pack khỏi trình duyệt này?\n(Phần Pack đang chạy sẽ hết sau khi tải lại trang.)')) return;
+  try { await Store.del(PACK_KEY); } catch (e) {}
+  Pack.status = Pack.def ? 'removed' : 'none'; Pack.pending = null; renderPackModal(); toast('Đã gỡ Pack. Tải lại trang để áp dụng.', 'ok', 3500);
+}
+function openPackUi() {   // "thanh dẫn tới mục thay đổi UI": vùng do Pack tự vẽ (Pack cung cấp ui(container, api))
+  let m = document.getElementById('packUiModal');
+  if (!m) {
+    m = document.createElement('div'); m.id = 'packUiModal'; m.className = 'modal';
+    m.innerHTML = '<div class="modal-box" style="max-width:560px;"><h3>Thay đổi giao diện (Pack)</h3><div id="packUiBody"></div><div class="modal-actions"><button id="btnPackUiX" class="btn primary">Xong</button></div></div>';
+    document.body.appendChild(m);
+    document.getElementById('btnPackUiX').onclick = () => m.classList.remove('show');
+    m.addEventListener('pointerdown', e => { if (e.target === m) m.classList.remove('show'); });
+  }
+  const body = document.getElementById('packUiBody'); body.innerHTML = '';
+  if (Pack.def && Pack.def.ui) {
+    try { Pack.def.ui(body, { State, Settings, toast }); } catch (e) { body.appendChild(el('div', 'ev-hint', 'Mục giao diện của Pack bị lỗi: ' + ((e && e.message) || e))); }
+  } else body.appendChild(el('div', 'ev-hint', 'Pack hiện tại chưa có mục thay đổi giao diện.'));
+  m.classList.add('show');
+}
+function renderPackModal() {
+  const box = document.getElementById('packBody'); if (!box) return;
+  box.innerHTML = '';
+  const ok = Pack.status === 'ok' && Pack.def;
+  const st = el('div', 'set-stat'); st.style.cssText = 'display:block;line-height:1.6;';
+  if (ok) {
+    st.appendChild(el('div', '', '✅ Đã nhập: ' + Pack.def.name + ' · v' + Pack.def.version));
+    st.appendChild(el('div', 'ev-hint', 'Mã kiểm tra ' + Pack.hash + ' · ' + fmtSize(Pack.size) + ' · ' + Pack.def.features.length + ' tính năng · lưu trong: ' + Store.name()));
+  } else if (Pack.status === 'error') st.appendChild(el('div', '', '⚠ Pack bị lỗi: ' + Pack.err));
+  else if (Pack.status === 'removed') st.appendChild(el('div', '', 'Đã gỡ. Tải lại trang để áp dụng.'));
+  else if (Pack.status === 'loading') st.appendChild(el('div', '', 'Đang nạp…'));
+  else st.appendChild(el('div', '', 'Chưa nhập Pack nào. Engine vẫn chạy đầy đủ tính năng gốc.'));
+  if (Pack.pending) st.appendChild(el('div', 'ev-hint', 'Đã lưu bản mới (mã ' + Pack.pending + ') — tải lại trang để dùng.'));
+  box.appendChild(st);
+  if (ok && Pack.def.features.length) {
+    const ls = el('div', 'ev-hint'); ls.style.cssText = 'margin:6px 0;max-height:120px;overflow:auto;';
+    for (const f of Pack.def.features) ls.appendChild(el('div', '', '• ' + f.name));
+    box.appendChild(ls);
+  }
+  const row = el('div', 'modal-actions'); row.style.cssText = 'justify-content:flex-start;margin:10px 0 6px;';
+  const fi = document.createElement('input'); fi.type = 'file'; fi.accept = '.js,.txt,text/javascript'; fi.style.display = 'none';
+  fi.onchange = () => { const f = fi.files && fi.files[0]; fi.value = ''; packImport(f); };
+  const bi = el('button', 'btn primary', ok || Pack.status === 'removed' ? 'Cập nhật (nhập bản mới)' : 'Nhập file Meonehero Pack'); bi.onclick = () => fi.click();
+  row.append(fi, bi);
+  if (ok || Pack.status === 'error' || Pack.pending) { const br = el('button', 'btn danger', 'Gỡ Pack'); br.onclick = packRemove; row.appendChild(br); }
+  const bd = el('button', 'btn', 'Vào server Discord (boost)');
+  bd.onclick = () => { if (!MNHR_DISCORD) { toast('Chưa có link Discord: điền vào hằng MNHR_DISCORD ở đầu mục Meonehero Pack trong engine.js', 'err', 4500); return; } window.open(MNHR_DISCORD, '_blank', 'noopener'); };
+  row.appendChild(bd); box.appendChild(row);
+  if (ok) {
+    const bar = el('button', 'btn accent full', '🎨 Thay đổi giao diện editor (Pack)  ›'); bar.style.cssText = 'text-align:left;margin-top:6px;';
+    bar.onclick = openPackUi; box.appendChild(bar);
+  }
+}
+function openPackModal() {
+  let m = document.getElementById('packModal');
+  if (!m) {
+    m = document.createElement('div'); m.id = 'packModal'; m.className = 'modal';
+    m.innerHTML = '<div class="modal-box" style="max-width:520px;"><h3>Meonehero Pack · file bổ trợ</h3><p>Nhập file bổ trợ một lần, engine nhớ trong trình duyệt này. Không có Pack thì engine vẫn dùng bình thường.</p><div id="packBody"></div><div class="modal-actions"><button id="btnPackX" class="btn primary">Đóng</button></div></div>';
+    document.body.appendChild(m);
+    document.getElementById('btnPackX').onclick = () => m.classList.remove('show');
+    m.addEventListener('pointerdown', e => { if (e.target === m) m.classList.remove('show'); });
+  }
+  renderPackModal(); m.classList.add('show');
+}
+
 async function init() {
   canvas = document.getElementById('stage');
   ctx = canvas.getContext('2d');
@@ -7734,13 +8212,16 @@ async function init() {
   window.addEventListener('keyup',   onKeyUp);
 
   await Store.init();
+  const lg = document.querySelector('.logo');   // bấm chữ MNHR Engine ở góc → bảng Meonehero Pack
+  if (lg) { lg.style.cursor = 'pointer'; lg.title = 'Meonehero Pack'; lg.onclick = openPackModal; const vr = lg.querySelector('.ver'); if (vr) vr.textContent = 'Beta 1.0.0'; }
+  await packBoot();
   await Projects.init();
   let meta = Projects.meta(Projects.currentId()) || Projects.list()[0];
   if (!meta) meta = await Projects.create('Dự án đầu tiên');
   await loadProject(meta);
   updateCamInfo();
   requestAnimationFrame(loop);
-  toast('MNHR-engine Alpha 9.5.0 · lưu trữ: ' + Store.name(), 'ok', 2800);
+  toast('MNHR-engine Beta 1.0.0 · lưu trữ: ' + Store.name(), 'ok', 2800);
 }
 
 return {
@@ -7749,6 +8230,7 @@ return {
   State,
   Projects,
   Store,
+  Support,
   Exporter,
   serialize,
   deserialize,
